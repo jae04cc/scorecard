@@ -12,9 +12,9 @@
     "db:studio": "drizzle-kit studio"
   },
   "dependencies": {
-    "@libsql/client": "^0.6.2",
+    "@libsql/client": "^0.18.0",
     "clsx": "^2.1.0",
-    "drizzle-orm": "^0.30.8",
+    "drizzle-orm": "^0.45.4",
     "lucide-react": "^0.363.0",
     "next": "^15.5.29",
     "next-auth": "^5.0.0-beta.30",
@@ -28,7 +28,7 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.0.1",
-    "drizzle-kit": "^0.21.4",
+    "drizzle-kit": "^0.31.11",
     "postcss": "^8",
     "sharp": "^0.35.5",
     "tailwindcss": "^3.3.0",
