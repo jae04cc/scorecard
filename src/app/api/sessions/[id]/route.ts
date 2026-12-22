@@ -4,7 +4,7 @@ import { sessions } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { requireSessionAccess } from "@/lib/authz";
 import { getGame } from "@/lib/games";
-import { computeResult } from "@/lib/games/scoring";
+import { computeResult, parseSettings, withoutOutcome } from "@/lib/games/scoring";
 import { loadDirectory, withCurrentNames } from "@/lib/people";
 
 export async function GET(
@@ -70,6 +70,14 @@ export async function PATCH(
 
     if ("settings" in body) {
       updates.settings = body.settings;
+    }
+
+    // Reopening: the scores decide it again, not the winner picked last time
+    if (body.status === "active") {
+      const settings =
+        updates.settings ??
+        (await db.query.sessions.findFirst({ where: eq(sessions.id, params.id) }))?.settings;
+      updates.settings = JSON.stringify(withoutOutcome(parseSettings(settings)));
     }
 
     if ("completedAt" in body) {

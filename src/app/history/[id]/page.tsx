@@ -159,7 +159,7 @@ export default function GameHistoryPage() {
   const activePlayers = session.players.filter((p) => p.active);
   const { standings } = session.result;
   const targetScore = session.result.targetScore ?? undefined;
-  const manualWinnerId = settings.manualWinnerId as string | undefined;
+  const endedEarly = session.players.some((p) => p.id === settings.manualWinnerId);
 
   const winners = standings.filter((s) => s.isWinning);
   const winningNames = winners.map((s) => s.playerName).join(" & ");
@@ -259,7 +259,7 @@ export default function GameHistoryPage() {
             <div className="text-sm text-slate-400">
               {session.rounds.length} {game.roundName.toLowerCase()}
               {session.rounds.length !== 1 ? "s" : ""}
-              {manualWinnerId && <span className="text-slate-500 text-xs ml-1">(early end)</span>}
+              {endedEarly && <span className="text-slate-500 text-xs ml-1">(early end)</span>}
             </div>
           </div>
         )}

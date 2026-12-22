@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getAllGames, getGame } from "./index";
-import { computeResult, scoreRound, type RoundFields, type ScorableSession } from "./scoring";
+import { computeResult, scoreRound, withoutOutcome, type RoundFields, type ScorableSession } from "./scoring";
 
 const solo = (...names: string[]) => names.map((name) => ({ id: name.toLowerCase(), name, team: null }));
 const teams = ["Ann", "Ben", "Cal", "Dee"].map((name, i) => ({
@@ -179,6 +179,18 @@ describe("computeResult", () => {
     const settings = { manualWinnerId: "cal" };
     expect(winners(session("spades", teams, [hand], { status: "completed", settings }))).toEqual(["cal", "dee"]);
     expect(winners(session("spades", teams, [hand], { settings }))).toEqual([]);
+  });
+
+  it("goes by the scores when the declared winner isn't in the game", () => {
+    const hand = { ann: { score: 5 }, ben: { score: 9 } };
+    const settings = { manualWinnerId: "someone from the game before" };
+    const over = session("custom", solo("Ann", "Ben"), [hand], { status: "completed", settings });
+    expect(winners(over)).toEqual(winners({ ...over, settings: "{}" }));
+    expect(winners(over)).toHaveLength(1);
+  });
+
+  it("drops only the outcome from settings", () => {
+    expect(withoutOutcome({ targetScore: 50, manualWinnerId: "ann", wonGame: true })).toEqual({ targetScore: 50 });
   });
 
   it("adds up Downforce from its settings and takes the player's word on winning", () => {

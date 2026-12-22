@@ -87,10 +87,12 @@ export function computeStandings(
 
 // Apply a manual winner override to standings. The winner is stored as a
 // single player id, but in team games the win belongs to the whole team, so
-// every player sharing the selected player's team is marked as winning.
+// every player sharing the selected player's team is marked as winning. An id
+// from another game says nothing about this one, so the scores decide it.
 export function applyManualWinner(standings: Standing[], manualWinnerId: string): Standing[] {
   const selected = standings.find((s) => s.playerId === manualWinnerId);
-  const winningKey = selected?.team ?? manualWinnerId;
+  if (!selected) return standings;
+  const winningKey = selected.team ?? selected.playerId;
   return standings.map((s) => {
     const isWinning = (s.team ?? s.playerId) === winningKey;
     return {

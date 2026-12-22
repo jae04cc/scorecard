@@ -228,6 +228,15 @@ export function parseSettings(settings: string | null | undefined): Settings {
   return JSON.parse(settings || "{}") as Settings;
 }
 
+/**
+ * Settings without how a game ended. A game in progress has no outcome, so this
+ * applies whenever one starts, from another game's settings or by reopening.
+ */
+export function withoutOutcome(settings: Settings): Settings {
+  const { manualWinnerId: _winner, wonGame: _won, ...rest } = settings;
+  return rest;
+}
+
 /** Standings and win target for a session. Every screen and the leaderboard read this. */
 export function computeResult(game: GameDefinition, session: ScorableSession): SessionResult {
   const settings = parseSettings(session.settings);
@@ -238,8 +247,7 @@ export function computeResult(game: GameDefinition, session: ScorableSession): S
 
   let standings = computeStandings(game, activePlayers, allScores, settings);
 
-  // How a game was ended only counts once it is over. A reopened game keeps the
-  // old answer in its settings but goes back to being decided by the scores.
+  // How a game was ended only counts once it is over
   if (session.status !== "active") {
     const manualWinnerId = settings["manualWinnerId"];
     if (typeof manualWinnerId === "string" && manualWinnerId) {

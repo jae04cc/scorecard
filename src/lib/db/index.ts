@@ -102,6 +102,13 @@ export async function runMigrations() {
   await client.execute("CREATE INDEX IF NOT EXISTS idx_players_person ON session_players(person_id)");
   await backfillPeople(client);
 
+  // Reopening a game used to leave the winner picked before in its settings
+  await client.execute(`
+    UPDATE sessions SET settings = json_remove(settings, '$.manualWinnerId', '$.wonGame')
+    WHERE status = 'active' AND json_valid(settings)
+      AND (json_type(settings, '$.manualWinnerId') IS NOT NULL OR json_type(settings, '$.wonGame') IS NOT NULL)
+  `);
+
   const userCols = await client.execute("PRAGMA table_info(users)");
   if (!userCols.rows.some((r) => r[1] === "first_name")) {
     await client.execute("ALTER TABLE users ADD COLUMN first_name TEXT");

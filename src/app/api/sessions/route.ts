@@ -4,6 +4,7 @@ import { sessions, sessionPlayers } from "@/lib/db/schema";
 import { generateId } from "@/lib/utils";
 import { getGame } from "@/lib/games";
 import { getActor, peopleErrorResponse, requireUser } from "@/lib/authz";
+import { withoutOutcome } from "@/lib/games/scoring";
 import { loadDirectory, resolvePlayers, withCurrentNames } from "@/lib/people";
 import { and, desc, eq } from "drizzle-orm";
 
@@ -113,7 +114,8 @@ export async function POST(req: NextRequest) {
     for (const s of game.settings) {
       defaultSettings[s.key] = s.defaultValue;
     }
-    const mergedSettings = { ...defaultSettings, ...settings };
+    // "Again" sends the settings of the game before, its outcome included
+    const mergedSettings = { ...defaultSettings, ...withoutOutcome(settings) };
 
     await db.insert(sessions).values({
       id: sessionId,
