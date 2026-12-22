@@ -30,6 +30,19 @@ export function getAllGames(): GameDefinition[] {
   return gameRegistry;
 }
 
+/**
+ * Whether one more player can join a game in progress. Not where teams are
+ * played: they would need a side, and its hands are made for a set number.
+ */
+export function canAddPlayer(
+  game: GameDefinition,
+  players: Array<{ active: boolean; team?: string | null }>
+): boolean {
+  const active = players.filter((p) => p.active);
+  const next = active.length + 1;
+  return next <= game.maxPlayers && next !== game.teamsWhenPlayerCount && !active.some((p) => p.team);
+}
+
 // Compute standings using the game's custom logic, or fall back to default
 export function computeStandings(
   game: GameDefinition,

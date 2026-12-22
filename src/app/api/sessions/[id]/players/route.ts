@@ -5,6 +5,7 @@ import { generateId } from "@/lib/utils";
 import { eq, max } from "drizzle-orm";
 import { peopleErrorResponse, requireSessionAccess } from "@/lib/authz";
 import { resolvePlayers } from "@/lib/people";
+import { canAddPlayer, getGame } from "@/lib/games";
 
 export async function POST(
   req: NextRequest,
@@ -24,8 +25,12 @@ export async function POST(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    const body = await req.json();
-    const { name, team } = body as { name: string; team?: string };
+    const game = getGame(session.gameId);
+    if (session.status !== "active" || !game || !canAddPlayer(game, session.players)) {
+      return NextResponse.json({ error: "This game can't take another player." }, { status: 409 });
+    }
+
+    const { name } = (await req.json()) as { name: string };
 
     if (typeof name !== "string" || !name.trim()) {
       return NextResponse.json({ error: "Player name is required" }, { status: 400 });
@@ -43,7 +48,7 @@ export async function POST(
       sessionId: params.id,
       ...resolved,
       position: (maxRow?.value ?? -1) + 1,
-      team: team ?? null,
+      team: null,
       active: true,
     };
 

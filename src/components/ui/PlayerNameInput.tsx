@@ -51,6 +51,11 @@ interface PlayerNameInputProps {
   taken?: string[];
   placeholder?: string;
   className?: string;
+  autoFocus?: boolean;
+  // Enter, when no suggestion is highlighted
+  onEnter?: () => void;
+  // Lists suggestions in the page instead of floating over it, for a modal
+  inline?: boolean;
 }
 
 /** A name box that offers people who have played before, so they aren't added twice. */
@@ -61,6 +66,9 @@ export function PlayerNameInput({
   taken = [],
   placeholder,
   className,
+  autoFocus,
+  onEnter,
+  inline,
 }: PlayerNameInputProps) {
   const listId = useId();
   const [open, setOpen] = useState(false);
@@ -89,6 +97,7 @@ export function PlayerNameInput({
       <Input
         placeholder={placeholder}
         value={value}
+        autoFocus={autoFocus}
         autoComplete="off"
         role="combobox"
         aria-expanded={showList}
@@ -108,10 +117,14 @@ export function PlayerNameInput({
             e.preventDefault();
             const step = e.key === "ArrowDown" ? 1 : -1;
             setHighlighted((h) => (h < 0 && step < 0 ? options.length - 1 : (h + step + options.length) % options.length));
-          } else if (e.key === "Enter" && showList && options[highlighted]) {
-            e.preventDefault();
-            pick(options[highlighted]);
-          } else if (e.key === "Escape") {
+          } else if (e.key === "Enter") {
+            if (showList && options[highlighted]) {
+              e.preventDefault();
+              pick(options[highlighted]);
+            } else onEnter?.();
+          } else if (e.key === "Escape" && showList) {
+            // Closes the list, not the modal around it
+            e.stopPropagation();
             setOpen(false);
           }
         }}
@@ -122,7 +135,10 @@ export function PlayerNameInput({
           role="listbox"
           // Keeps the focus in the box, so a tap lands before the list closes
           onMouseDown={(e) => e.preventDefault()}
-          className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-600 bg-surface-elevated shadow-2xl"
+          className={cn(
+            "mt-1 overflow-hidden rounded-xl border border-slate-600 bg-surface-elevated",
+            !inline && "absolute left-0 right-0 z-20 shadow-2xl"
+          )}
         >
           {options.map((p, i) => {
             const alias = nameKey(p.name).includes(key) ? undefined : p.aliases.find((a) => nameKey(a).includes(key));

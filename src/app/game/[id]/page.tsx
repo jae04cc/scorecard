@@ -18,6 +18,7 @@ import { HeaderActions } from "@/components/ui/HeaderActions";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Input } from "@/components/ui/Input";
+import { PlayerNameInput, usePeople } from "@/components/ui/PlayerNameInput";
 import { Badge } from "@/components/ui/Badge";
 import { SettingPicker } from "@/components/ui/SettingPicker";
 import { ScoreTable } from "@/components/game/ScoreTable";
@@ -25,10 +26,10 @@ import { StandingsBar } from "@/components/game/StandingsBar";
 import { RoundEntryModal } from "@/components/game/RoundEntryModal";
 import { CheatSheet } from "@/components/game/CheatSheet";
 import { DownforceScorecard } from "@/components/game/DownforceScorecard";
-import { getGame, type GameDefinition } from "@/lib/games";
+import { canAddPlayer, getGame, type GameDefinition } from "@/lib/games";
 import { computeResult, getTargetKey, type RoundEntry, type ScoredEntry, type SessionResult } from "@/lib/games/scoring";
 import { gameLabel } from "@/lib/gameLabel";
-import { cn, formatDateTime, generateId, toProperCase, liveProperCase, findDuplicateName } from "@/lib/utils";
+import { cn, formatDateTime, generateId, toProperCase, liveProperCase } from "@/lib/utils";
 import { onRoundQueue, requestRoundSync } from "@/lib/offline";
 
 interface SessionData {
@@ -75,6 +76,7 @@ export default function GamePage() {
   const [editingRoundId, setEditingRoundId] = useState<string | null>(null);
   const [addPlayerOpen, setAddPlayerOpen] = useState(false);
   const [newPlayerName, setNewPlayerName] = useState("");
+  const people = usePeople();
   const [endGameOpen, setEndGameOpen] = useState(false);
   const [endWinnerId, setEndWinnerId] = useState<string | null>(null);
   const [endWonGame, setEndWonGame] = useState<boolean | null>(null);
@@ -240,20 +242,16 @@ export default function GamePage() {
   };
 
   const handleAddPlayer = async () => {
-    const normalizedName = toProperCase(newPlayerName);
-    if (!normalizedName) return;
-    const existingNames = session.players.filter((p) => p.active).map((p) => p.name);
-    const dup = findDuplicateName([...existingNames, normalizedName]);
-    if (dup) {
-      setActionError(`A player named "${dup}" is already in this game.`);
-      return;
-    }
+    const typed = newPlayerName.trim();
+    if (!typed) return;
+    const name = people.some((p) => p.name === typed) ? typed : toProperCase(typed);
+    setActionError(null);
     setActionLoading(true);
     try {
       const res = await fetch(`/api/sessions/${sessionId}/players`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: normalizedName }),
+        body: JSON.stringify({ name }),
       });
       if (!res.ok) throw new Error((await res.json()).error);
       setNewPlayerName("");
@@ -374,6 +372,13 @@ export default function GamePage() {
         })
       )
     : undefined;
+
+  // Someone added by mistake can go again, as long as that loses no scores
+  const scoredIds = new Set(session.rounds.flatMap((r) => r.scores.map((s) => s.playerId)));
+  const removablePlayers =
+    session.rounds.length > 0 && activePlayers.length > game.minPlayers
+      ? activePlayers.filter((p) => !scoredIds.has(p.id))
+      : [];
 
   const nextRoundNumber = (session.rounds[session.rounds.length - 1]?.roundNumber ?? 0) + 1;
 
@@ -546,6 +551,22 @@ export default function GamePage() {
           </div>
         )}
 
+        {session.status === "active" && (canAddPlayer(game, session.players) || removablePlayers.length > 0) && (
+          <button
+            type="button"
+            onClick={() => {
+              setNewPlayerName("");
+              setActionError(null);
+              setAddPlayerOpen(true);
+            }}
+            disabled={pendingSync}
+            className="mx-auto flex items-center gap-1.5 px-3 text-sm text-slate-400 disabled:opacity-50"
+          >
+            <UserPlus size={14} />
+            Add player
+          </button>
+        )}
+
         {/* Cheat sheet */}
         {(() => {
           const sections = game.getCheatSheet
@@ -648,18 +669,43 @@ export default function GamePage() {
       {/* Add player */}
       <Modal open={addPlayerOpen} onClose={() => setAddPlayerOpen(false)} title="Add Player">
         <div className="space-y-4">
-          <Input
-            label="Player Name"
-            value={newPlayerName}
-            onChange={(e) => setNewPlayerName(liveProperCase(e.target.value))}
-            onKeyDown={(e) => e.key === "Enter" && handleAddPlayer()}
-            autoFocus
-            placeholder="Enter name"
-          />
+          {canAddPlayer(game, session.players) && (
+            <PlayerNameInput
+              value={newPlayerName}
+              onChange={(v) => setNewPlayerName(people.some((p) => p.name === v) ? v : liveProperCase(v))}
+              onEnter={handleAddPlayer}
+              people={people}
+              taken={activePlayers.map((p) => p.name)}
+              autoFocus
+              inline
+              placeholder="Enter name"
+            />
+          )}
+          {session.rounds.length > 0 && (
+            <p className="text-xs text-slate-500">
+              New players start at 0. To give one a starting score, edit an earlier {game.roundName.toLowerCase()} and
+              enter it there.
+            </p>
+          )}
+          {removablePlayers.map((p) => (
+            <div key={p.id} className="flex items-center gap-3">
+              <span className="flex-1 min-w-0 truncate text-sm text-slate-300">{p.name} has no scores yet</span>
+              <Button variant="danger" size="sm" onClick={() => handleRemovePlayer(p.id, p.name)}>
+                Remove
+              </Button>
+            </div>
+          ))}
           {actionError && <p className="text-danger text-sm">{actionError}</p>}
           <div className="flex gap-3">
             <Button variant="secondary" onClick={() => setAddPlayerOpen(false)} className="flex-1">Cancel</Button>
-            <Button onClick={handleAddPlayer} loading={actionLoading} className="flex-1">Add Player</Button>
+            <Button
+              onClick={handleAddPlayer}
+              loading={actionLoading}
+              disabled={!newPlayerName.trim() || !canAddPlayer(game, session.players)}
+              className="flex-1"
+            >
+              Add Player
+            </Button>
           </div>
         </div>
       </Modal>

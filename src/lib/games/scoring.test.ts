@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { getAllGames, getGame } from "./index";
-import { computeResult, scoreRound, withoutOutcome, type RoundFields, type ScorableSession } from "./scoring";
+import { canAddPlayer, getAllGames, getGame } from "./index";
+import { computeResult, scoreRound, settingsForNewGame, withoutOutcome, type RoundFields, type ScorableSession } from "./scoring";
 
 const solo = (...names: string[]) => names.map((name) => ({ id: name.toLowerCase(), name, team: null }));
 const teams = ["Ann", "Ben", "Cal", "Dee"].map((name, i) => ({
@@ -142,6 +142,19 @@ const totals = (s: ScorableSession) =>
 const winners = (s: ScorableSession) =>
   result(s).standings.filter((x) => x.isWinning).map((x) => x.playerId).sort();
 
+describe("canAddPlayer", () => {
+  const can = (gameId: string, count: number, team: string | null = null) =>
+    canAddPlayer(getGame(gameId)!, Array.from({ length: count }, () => ({ active: true, team })));
+
+  it("allows it up to the game's limit, and not where teams are played", () => {
+    expect([can("skyjo", 7), can("skyjo", 8)]).toEqual([true, false]);
+    // Casino with four is played in teams
+    expect([can("casino", 2), can("casino", 3)]).toEqual([true, false]);
+    expect([can("custom", 4), can("custom", 4, "Team 1")]).toEqual([true, false]);
+    expect([can("spades", 4, "Team 1"), can("downforce", 1)]).toEqual([false, false]);
+  });
+});
+
 describe("computeResult", () => {
   it("takes 100 off for every 10 Spades bags", () => {
     const hand = { ann: { bid: 1, tricks: 7 }, cal: { bid: 6, tricks: 6 } };
@@ -189,8 +202,10 @@ describe("computeResult", () => {
     expect(winners(over)).toHaveLength(1);
   });
 
-  it("drops only the outcome from settings", () => {
-    expect(withoutOutcome({ targetScore: 50, manualWinnerId: "ann", wonGame: true })).toEqual({ targetScore: 50 });
+  it("keeps a reopened game's settings but its outcome, and only the rules for a new game", () => {
+    const settings = { targetScore: 50, manualWinnerId: "ann", wonGame: true, df_bet1: "red" };
+    expect(withoutOutcome(settings)).toEqual({ targetScore: 50, df_bet1: "red" });
+    expect(settingsForNewGame(settings)).toEqual({ targetScore: 50 });
   });
 
   it("adds up Downforce from its settings and takes the player's word on winning", () => {

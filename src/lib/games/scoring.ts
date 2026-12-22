@@ -230,11 +230,20 @@ export function parseSettings(settings: string | null | undefined): Settings {
 
 /**
  * Settings without how a game ended. A game in progress has no outcome, so this
- * applies whenever one starts, from another game's settings or by reopening.
+ * applies whenever one starts or is reopened.
  */
 export function withoutOutcome(settings: Settings): Settings {
   const { manualWinnerId: _winner, wonGame: _won, ...rest } = settings;
   return rest;
+}
+
+/**
+ * What a new game takes from the settings it is given, which "Again" copies
+ * from the game before: the rules, but not how that game ended or its Downforce
+ * card, which is kept in df_ settings.
+ */
+export function settingsForNewGame(settings: Settings): Settings {
+  return Object.fromEntries(Object.entries(withoutOutcome(settings)).filter(([key]) => !key.startsWith("df_")));
 }
 
 /** Standings and win target for a session. Every screen and the leaderboard read this. */
