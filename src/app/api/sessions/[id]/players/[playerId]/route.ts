@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { sessionPlayers } from "@/lib/db/schema";
-import { eq } from "drizzle-orm";
-import { requirePlayerInSession } from "@/lib/authz";
+import { and, eq, ne } from "drizzle-orm";
+import { peopleErrorResponse, requirePlayerInSession } from "@/lib/authz";
+import { resolvePlayers } from "@/lib/people";
 
 // Soft-remove a player from an active session
 export async function DELETE(
@@ -43,7 +44,18 @@ export async function PATCH(
     };
 
     const updates: Partial<typeof sessionPlayers.$inferInsert> = {};
-    if (name !== undefined) updates.name = name.trim();
+    if (name !== undefined) {
+      const others = await db.query.sessionPlayers.findMany({
+        where: and(
+          eq(sessionPlayers.sessionId, params.id),
+          eq(sessionPlayers.active, true),
+          ne(sessionPlayers.id, params.playerId)
+        ),
+      });
+      const [resolved] = await resolvePlayers([name], others);
+      updates.name = resolved.name;
+      updates.personId = resolved.personId;
+    }
     if (team !== undefined) updates.team = team;
     if (active !== undefined) updates.active = active;
 
@@ -54,7 +66,6 @@ export async function PATCH(
 
     return NextResponse.json({ ok: true });
   } catch (err) {
-    console.error(err);
-    return NextResponse.json({ error: "Failed to update player" }, { status: 500 });
+    return peopleErrorResponse(err, "Failed to update player");
   }
 }

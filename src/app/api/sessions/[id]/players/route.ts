@@ -3,7 +3,8 @@ import { db } from "@/lib/db";
 import { sessionPlayers, sessions } from "@/lib/db/schema";
 import { generateId } from "@/lib/utils";
 import { eq, max } from "drizzle-orm";
-import { requireSessionAccess } from "@/lib/authz";
+import { peopleErrorResponse, requireSessionAccess } from "@/lib/authz";
+import { resolvePlayers } from "@/lib/people";
 
 export async function POST(
   req: NextRequest,
@@ -26,9 +27,11 @@ export async function POST(
     const body = await req.json();
     const { name, team } = body as { name: string; team?: string };
 
-    if (!name?.trim()) {
+    if (typeof name !== "string" || !name.trim()) {
       return NextResponse.json({ error: "Player name is required" }, { status: 400 });
     }
+
+    const [resolved] = await resolvePlayers([name], session.players.filter((p) => p.active));
 
     const [maxRow] = await db
       .select({ value: max(sessionPlayers.position) })
@@ -38,7 +41,7 @@ export async function POST(
     const newPlayer = {
       id: generateId(),
       sessionId: params.id,
-      name: name.trim(),
+      ...resolved,
       position: (maxRow?.value ?? -1) + 1,
       team: team ?? null,
       active: true,
@@ -47,7 +50,6 @@ export async function POST(
     await db.insert(sessionPlayers).values(newPlayer);
     return NextResponse.json(newPlayer, { status: 201 });
   } catch (err) {
-    console.error(err);
-    return NextResponse.json({ error: "Failed to add player" }, { status: 500 });
+    return peopleErrorResponse(err, "Failed to add player");
   }
 }

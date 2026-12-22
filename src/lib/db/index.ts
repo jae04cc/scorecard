@@ -3,6 +3,7 @@ import { drizzle } from "drizzle-orm/libsql";
 import * as schema from "./schema";
 import path from "path";
 import fs from "fs";
+import { backfillPeople } from "./backfill-people";
 
 const DB_PATH = process.env.DATABASE_PATH ?? path.join(process.cwd(), "data", "scorecard.db");
 
@@ -73,6 +74,15 @@ export async function runMigrations() {
       last_login_at INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS people (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      name_key TEXT NOT NULL UNIQUE,
+      user_id TEXT UNIQUE REFERENCES users(id),
+      merged_into TEXT REFERENCES people(id),
+      created_at INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS app_settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
@@ -84,6 +94,13 @@ export async function runMigrations() {
   if (!sessionCols.rows.some((r) => r[1] === "user_id")) {
     await client.execute("ALTER TABLE sessions ADD COLUMN user_id TEXT REFERENCES users(id)");
   }
+
+  const playerCols = await client.execute("PRAGMA table_info(session_players)");
+  if (!playerCols.rows.some((r) => r[1] === "person_id")) {
+    await client.execute("ALTER TABLE session_players ADD COLUMN person_id TEXT REFERENCES people(id)");
+  }
+  await client.execute("CREATE INDEX IF NOT EXISTS idx_players_person ON session_players(person_id)");
+  await backfillPeople(client);
 
   const userCols = await client.execute("PRAGMA table_info(users)");
   if (!userCols.rows.some((r) => r[1] === "first_name")) {

@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { appSettings, rounds, sessionPlayers, sessions } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { auth } from "@/auth";
+import { PeopleError } from "@/lib/people";
 
 // ---------------------------------------------------------------------------
 // Authorization helpers for API route handlers.
@@ -52,6 +53,23 @@ export const forbidden = () =>
 
 export const notFound = (what = "Session") =>
   NextResponse.json({ error: `${what} not found` }, { status: 404 });
+
+/** The reply for a PeopleError; anything else is logged and reported as `fallback`. */
+export function peopleErrorResponse(err: unknown, fallback: string): NextResponse {
+  if (err instanceof PeopleError) {
+    return NextResponse.json({ error: err.message, claimableId: err.claimableId }, { status: err.status });
+  }
+  console.error(err);
+  return NextResponse.json({ error: fallback }, { status: 500 });
+}
+
+/** A signed-in user with an account, which the break-glass admin isn't. */
+export async function requireAccount(): Promise<{ userId: string } | NextResponse> {
+  const session = await auth();
+  const userId = session?.user.id;
+  if (!userId || userId === "local-admin") return unauthorized();
+  return { userId };
+}
 
 /** Any signed-in user. */
 export async function requireUser(): Promise<Actor | NextResponse> {

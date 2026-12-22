@@ -6,6 +6,7 @@ import { HeaderActions } from "@/components/ui/HeaderActions";
 import { GameIcon } from "@/components/ui/GameIcon";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
+import { PlayerNameInput, usePeople } from "@/components/ui/PlayerNameInput";
 import { SettingPicker } from "@/components/ui/SettingPicker";
 import { cn, toProperCase, liveProperCase, findDuplicateName } from "@/lib/utils";
 import { useSession } from "next-auth/react";
@@ -66,19 +67,19 @@ function NewGameForm() {
       .catch(() => {});
   }, []);
 
-  // User's first name for Player 1 prefill — fetch if session exists but firstName not yet in token
-  const [userFirstName, setUserFirstName] = useState<string>(() => authSession?.user.firstName ?? "");
+  // People who have played before, to pick from
+  const people = usePeople();
+
+  // The name the user plays under, for when the first box is left empty
+  const [myName, setMyName] = useState("");
+  const userId = authSession?.user.id;
   useEffect(() => {
-    if (authSession?.user.firstName) {
-      setUserFirstName(authSession.user.firstName);
-    } else if (authSession?.user.id && authSession.user.id !== "local-admin") {
-      fetch("/api/user/profile")
-        .then((r) => r.json())
-        .then((d: { firstName?: string | null }) => {
-          if (d.firstName) setUserFirstName(d.firstName);
-        });
-    }
-  }, [authSession]);
+    if (!userId || userId === "local-admin") return;
+    fetch("/api/user/profile")
+      .then((r) => r.json())
+      .then((d: { playerName?: string | null }) => setMyName(d.playerName ?? ""))
+      .catch(() => {});
+  }, [userId]);
 
   useEffect(() => {
     fetch("/api/games").then((r) => r.json()).then((data: GameInfo[]) => {
@@ -139,10 +140,13 @@ function NewGameForm() {
     }));
   };
 
+  // Capitals as typed for someone known ("McKay"), tidied for someone new
+  const formatName = (name: string) => (people.some((p) => p.name === name) ? name : liveProperCase(name));
+
   const setTeamPlayerName = (teamIdx: number, playerIdx: number, name: string) => {
     setTeamPlayers((prev) => prev.map((t, i) => {
       if (i !== teamIdx) return t;
-      return t.map((p, pi) => pi === playerIdx ? liveProperCase(name) : p);
+      return t.map((p, pi) => pi === playerIdx ? formatName(name) : p);
     }));
   };
 
@@ -156,11 +160,16 @@ function NewGameForm() {
     setPlayerNames(playerNames.filter((_, i) => i !== idx));
   };
 
+  // An empty first box stands for the user, so their name is spoken for
+  const othersThan = (idx: number) => playerNames.map((n, i) => n || (i === 0 ? myName : "")).filter((_, i) => i !== idx);
+
   const setPlayerName = (idx: number, name: string) => {
     const next = [...playerNames];
-    next[idx] = liveProperCase(name);
+    next[idx] = formatName(name);
     setPlayerNames(next);
   };
+
+  const finalName = (name: string) => (people.some((p) => p.name === name.trim()) ? name.trim() : toProperCase(name));
 
   const handleStart = async () => {
     setError(null);
@@ -182,7 +191,7 @@ function NewGameForm() {
     if (selectedGame.id === "custom" && customTeamCount > 0) {
       let globalCounter = 1;
       const allTeamFilled = teamPlayers.map((team) =>
-        team.map((n) => toProperCase(n) || `Player ${globalCounter++}`)
+        team.map((n) => finalName(n) || `Player ${globalCounter++}`)
       );
       filled = allTeamFilled.flat();
       customTeamSizes = allTeamFilled.map((t) => t.length);
@@ -191,7 +200,7 @@ function NewGameForm() {
         return;
       }
     } else {
-      filled = playerNames.map((n, i) => toProperCase(n) || (i === 0 && userFirstName ? userFirstName : `Player ${i + 1}`));
+      filled = playerNames.map((n, i) => finalName(n) || (i === 0 && myName ? myName : `Player ${i + 1}`));
     }
 
     const dup = findDuplicateName(filled);
@@ -328,8 +337,8 @@ function NewGameForm() {
         {selectedGame?.id === "custom" && customTeamCount > 0 && (
           <div className="space-y-3">
             {teamPlayers.map((team, teamIdx) => (
-              <div key={teamIdx} className="rounded-2xl bg-surface-card overflow-hidden">
-                <div className="px-4 py-2 bg-surface-elevated border-b border-slate-700/50">
+              <div key={teamIdx} className="rounded-2xl bg-surface-card">
+                <div className="rounded-t-2xl px-4 py-2 bg-surface-elevated border-b border-slate-700/50">
                   <span className="text-xs font-bold uppercase tracking-widest text-slate-400">Team {teamIdx + 1}</span>
                 </div>
                 <div className="p-3 space-y-2">
@@ -338,12 +347,13 @@ function NewGameForm() {
                       const globalIdx = teamPlayers.slice(0, teamIdx).reduce((sum, t) => sum + t.length, 0) + pi;
                       return (
                       <div key={pi} className="flex gap-1">
-                        <Input
+                        <PlayerNameInput
                           placeholder={`Player ${globalIdx + 1}`}
                           value={name}
-                          onChange={(e) => setTeamPlayerName(teamIdx, pi, e.target.value)}
+                          onChange={(v) => setTeamPlayerName(teamIdx, pi, v)}
+                          people={people}
+                          taken={teamPlayers.flatMap((t, ti) => t.filter((_, i) => ti !== teamIdx || i !== pi))}
                           className="flex-1"
-                          autoComplete="off"
                         />
                         {team.length > 1 && (
                           <button onClick={() => removeTeamPlayer(teamIdx, pi)} className="p-2 text-slate-600 active:text-danger">
@@ -378,11 +388,11 @@ function NewGameForm() {
               // Single player — just one full-width input, no add/remove
               if (selectedGame.maxPlayers === 1) {
                 return (
-                  <Input
-                    placeholder={userFirstName || "Your name"}
+                  <PlayerNameInput
+                    placeholder={myName || "Your name"}
                     value={playerNames[0] ?? ""}
-                    onChange={(e) => setPlayerName(0, e.target.value)}
-                    autoComplete="off"
+                    onChange={(v) => setPlayerName(0, v)}
+                    people={people}
                   />
                 );
               }
@@ -400,8 +410,8 @@ function NewGameForm() {
                     const start = teamIdx * selectedGame.playersPerTeam!;
                     const members = playerNames.slice(start, start + selectedGame.playersPerTeam!);
                     return (
-                      <div key={teamIdx} className="rounded-2xl bg-surface-card overflow-hidden">
-                        <div className="px-4 py-2 bg-surface-elevated border-b border-slate-700/50">
+                      <div key={teamIdx} className="rounded-2xl bg-surface-card">
+                        <div className="rounded-t-2xl px-4 py-2 bg-surface-elevated border-b border-slate-700/50">
                           <span className="text-xs font-bold uppercase tracking-widest text-slate-400">
                             Team {teamNumber}
                           </span>
@@ -410,13 +420,14 @@ function NewGameForm() {
                           {members.map((name, memberIdx) => {
                             const idx = start + memberIdx;
                             return (
-                              <Input
+                              <PlayerNameInput
                                 key={idx}
-                                placeholder={idx === 0 && userFirstName ? userFirstName : `Player ${idx + 1}`}
+                                placeholder={idx === 0 && myName ? myName : `Player ${idx + 1}`}
                                 value={name}
-                                onChange={(e) => setPlayerName(idx, e.target.value)}
+                                onChange={(v) => setPlayerName(idx, v)}
+                                people={people}
+                                taken={othersThan(idx)}
                                 className="flex-1"
-                                autoComplete="off"
                               />
                             );
                           })}
@@ -440,13 +451,14 @@ function NewGameForm() {
               <div className="space-y-2">
                 <div className="grid grid-cols-2 gap-2">
                   {playerNames.map((name, idx) => (
-                    <Input
+                    <PlayerNameInput
                       key={idx}
-                      placeholder={idx === 0 && userFirstName ? userFirstName : `Player ${idx + 1}`}
+                      placeholder={idx === 0 && myName ? myName : `Player ${idx + 1}`}
                       value={name}
-                      onChange={(e) => setPlayerName(idx, e.target.value)}
+                      onChange={(v) => setPlayerName(idx, v)}
+                      people={people}
+                      taken={othersThan(idx)}
                       className="w-full"
-                      autoComplete="off"
                     />
                   ))}
                   {/* Odd player count: fill the empty grid slot with action buttons */}
@@ -501,12 +513,13 @@ function NewGameForm() {
               <div className="space-y-2">
                 {playerNames.map((name, idx) => (
                   <div key={idx} className="flex gap-2">
-                    <Input
-                      placeholder={idx === 0 && userFirstName ? userFirstName : `Player ${idx + 1}`}
+                    <PlayerNameInput
+                      placeholder={idx === 0 && myName ? myName : `Player ${idx + 1}`}
                       value={name}
-                      onChange={(e) => setPlayerName(idx, e.target.value)}
+                      onChange={(v) => setPlayerName(idx, v)}
+                      people={people}
+                      taken={othersThan(idx)}
                       className="flex-1"
-                      autoComplete="off"
                     />
                     {playerNames.length > selectedGame.minPlayers && (
                       <button

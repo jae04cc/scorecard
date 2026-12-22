@@ -7,6 +7,7 @@ import { HeaderActions } from "@/components/ui/HeaderActions";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
+import { MyPlayerCard, type MyPerson } from "@/components/MyPlayerCard";
 import { GameIcon } from "@/components/ui/GameIcon";
 import { cn } from "@/lib/utils";
 
@@ -22,6 +23,7 @@ interface GameBreakdown {
 }
 interface H2HRecord { opponent: string; wins: number; losses: number; }
 interface PlayerStat {
+  personId: string | null;
   name: string;
   wins: number;
   losses: number;
@@ -36,6 +38,7 @@ interface UserProfile {
   lastName: string | null;
   name: string | null;
   email: string | null;
+  playerName: string | null;
 }
 
 export default function ProfilePage() {
@@ -76,17 +79,28 @@ export default function ProfilePage() {
     }
   }, [isOidc]);
 
-  // Fetch player stats once session is known — match on session name only
+  // The player this account is in games. Undefined until known.
+  const [person, setPerson] = useState<MyPerson | null | undefined>(undefined);
   useEffect(() => {
-    if (!session?.user.name) return;
-    const target = session.user.name.toLowerCase();
+    if (!isOidc) return;
+    fetch("/api/user/person")
+      .then((r) => r.json())
+      .then((d: { person?: MyPerson | null }) => setPerson(d.person ?? null))
+      .catch(() => {});
+  }, [isOidc]);
+
+  // Their stats, again whenever a change to the player changes which games count
+  useEffect(() => {
+    if (!person) {
+      setMyStat(null);
+      return;
+    }
     fetch("/api/players/stats")
       .then((r) => r.json())
       .then((data: { players: PlayerStat[] }) => {
-        const found = data.players?.find((p) => p.name.toLowerCase() === target);
-        setMyStat(found ?? null);
+        setMyStat(data.players?.find((p) => p.personId === person.id) ?? null);
       });
-  }, [session?.user.name]);
+  }, [person]);
 
   const handleLocalSignIn = async () => {
     setLocalError(null);
@@ -176,12 +190,16 @@ export default function ProfilePage() {
               </Badge>
             </div>
 
+            {isOidc && profile && person !== undefined && (
+              <MyPlayerCard person={person} suggestedName={profile.playerName ?? ""} onChange={setPerson} />
+            )}
+
             {/* Name editing — only for OIDC users */}
             {isOidc && (
               <div className="bg-surface-card rounded-2xl px-4 py-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="text-xs font-bold uppercase tracking-widest text-slate-500">
-                    Display Name
+                    Account Name
                   </div>
                   {!editingName && (
                     <button

@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { requireSessionAccess } from "@/lib/authz";
 import { getGame } from "@/lib/games";
 import { computeResult } from "@/lib/games/scoring";
+import { loadDirectory, withCurrentNames } from "@/lib/people";
 
 export async function GET(
   _req: NextRequest,
@@ -15,7 +16,7 @@ export async function GET(
   if (actor instanceof NextResponse) return actor;
 
   try {
-    const session = await db.query.sessions.findFirst({
+    const row = await db.query.sessions.findFirst({
       where: eq(sessions.id, params.id),
       with: {
         players: { orderBy: (p, { asc }) => [asc(p.position)] },
@@ -26,9 +27,10 @@ export async function GET(
       },
     });
 
-    if (!session) {
+    if (!row) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
+    const session = withCurrentNames(await loadDirectory(), row);
 
     // Clients show this result as is, so none of them needs to know the rules
     const game = getGame(session.gameId);

@@ -7,6 +7,8 @@ import { computeResult, parseSettings } from "@/lib/games/scoring";
 import { gameLabel } from "@/lib/gameLabel";
 import { requireUser } from "@/lib/authz";
 import { parseMinGamesToRank } from "@/lib/leaderboard";
+import { loadDirectory, withCurrentNames } from "@/lib/people";
+import { nameKey } from "@/lib/names";
 
 // Reads the database per-request — must never be prerendered at build time,
 // where no schema exists yet.
@@ -41,7 +43,7 @@ export async function GET() {
       ? and(completedFilter, ownershipFilter)
       : completedFilter;
 
-    const completedSessions = await db.query.sessions.findMany({
+    const rows = await db.query.sessions.findMany({
       where,
       with: {
         players: { orderBy: (p, { asc }) => [asc(p.position)] },
@@ -52,8 +54,16 @@ export async function GET() {
       },
     });
 
+    const directory = await loadDirectory();
+    const completedSessions = rows.map((s) => withCurrentNames(directory, s));
+
+    // The same person in every game, whatever they were called at the time.
+    // Placeholders ("Player 2") have no person and are grouped by name.
+    const keyOf = (p: { name: string; personId: string | null }) => p.personId ?? `name:${nameKey(p.name)}`;
+
     // Per-player stats
     const playerStats = new Map<string, {
+      personId: string | null;
       name: string;
       wins: number;
       losses: number;
@@ -66,8 +76,8 @@ export async function GET() {
         totalScore: number;
         scoredGames: number; // sessions where this player had rounds
       }>;
-      // head-to-head: opponent name -> { wins, losses }
-      h2h: Map<string, { wins: number; losses: number }>;
+      // head-to-head: opponent key -> record
+      h2h: Map<string, { name: string; wins: number; losses: number }>;
     }>();
 
     for (const session of completedSessions) {
@@ -79,18 +89,20 @@ export async function GET() {
       const hasScores = session.rounds.some((r) => r.scores.length > 0);
       const { standings } = computeResult(game, session);
 
-      const seenNames = new Set<string>();
+      const seen = new Set<string>();
       for (const player of activePlayers) {
-        if (seenNames.has(player.name)) continue;
-        seenNames.add(player.name);
+        const key = keyOf(player);
+        if (seen.has(key)) continue;
+        seen.add(key);
 
         const standing = standings.find((s) => s.playerId === player.id);
         if (!standing) continue;
 
         const isWin = standing.isWinning;
 
-        if (!playerStats.has(player.name)) {
-          playerStats.set(player.name, {
+        if (!playerStats.has(key)) {
+          playerStats.set(key, {
+            personId: player.personId,
             name: player.name,
             wins: 0,
             losses: 0,
@@ -99,7 +111,7 @@ export async function GET() {
           });
         }
 
-        const stat = playerStats.get(player.name)!;
+        const stat = playerStats.get(key)!;
         if (isWin) stat.wins++; else stat.losses++;
 
         // Group by resolved label so each named custom game ("Mahjong") is its
@@ -124,24 +136,25 @@ export async function GET() {
         }
 
         // Head-to-head: compare against every other active player in this
-        // session. Must NOT skip names already in seenNames — that only tracks
+        // session. Must NOT skip players already in `seen` — that only tracks
         // players processed so far, which would record each pairing on one
         // side only (player 1 vs 2, but never 2 vs 1).
         const countedOpponents = new Set<string>();
         for (const opponent of activePlayers) {
-          if (opponent.name === player.name) continue;
+          const opponentKey = keyOf(opponent);
+          if (opponentKey === key) continue;
           // Teammates always share a rank, so a H2H row against them is noise
           if (player.team && opponent.team === player.team) continue;
-          if (countedOpponents.has(opponent.name)) continue;
-          countedOpponents.add(opponent.name);
+          if (countedOpponents.has(opponentKey)) continue;
+          countedOpponents.add(opponentKey);
 
           const oppStanding = standings.find((s) => s.playerId === opponent.id);
           if (!oppStanding) continue;
 
-          if (!stat.h2h.has(opponent.name)) {
-            stat.h2h.set(opponent.name, { wins: 0, losses: 0 });
+          if (!stat.h2h.has(opponentKey)) {
+            stat.h2h.set(opponentKey, { name: opponent.name, wins: 0, losses: 0 });
           }
-          const h2hStat = stat.h2h.get(opponent.name)!;
+          const h2hStat = stat.h2h.get(opponentKey)!;
           if (standing.rank < oppStanding.rank) h2hStat.wins++;
           else if (standing.rank > oppStanding.rank) h2hStat.losses++;
         }
@@ -149,6 +162,7 @@ export async function GET() {
     }
 
     const result = Array.from(playerStats.values()).map((s) => ({
+      personId: s.personId,
       name: s.name,
       wins: s.wins,
       losses: s.losses,
@@ -165,8 +179,8 @@ export async function GET() {
         totalGames: g.wins + g.losses,
         avgScore: g.scoredGames > 0 ? Math.round(g.totalScore / g.scoredGames) : null,
       })),
-      h2h: Array.from(s.h2h.entries()).map(([opponent, record]) => ({
-        opponent,
+      h2h: Array.from(s.h2h.values()).map((record) => ({
+        opponent: record.name,
         wins: record.wins,
         losses: record.losses,
       })).sort((a, b) => (b.wins + b.losses) - (a.wins + a.losses)),

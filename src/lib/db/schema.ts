@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, real } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, real, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { relations } from "drizzle-orm";
 
 // ---------------------------------------------------------------------------
@@ -34,6 +34,9 @@ export const sessionPlayers = sqliteTable("session_players", {
   team: text("team"),
   // Whether this player is still active (soft-delete for "remove player")
   active: integer("active", { mode: "boolean" }).notNull().default(true),
+  // Who this is across games. `name` is what they were called at the time.
+  // Null for placeholders ("Player 2").
+  personId: text("person_id").references(() => people.id),
 });
 
 // ---------------------------------------------------------------------------
@@ -123,6 +126,27 @@ export const users = sqliteTable("users", {
 });
 
 export type User = typeof users.$inferSelect;
+
+// ---------------------------------------------------------------------------
+// People — who the players are across games, with or without an account
+//
+// A person has one name, shown everywhere. Their other names (an old screen
+// name, a misspelling) are rows of their own that point at them through
+// mergedInto, so typing one still finds them and a wrong merge can be undone.
+// mergedInto always points at a row that isn't itself merged.
+// ---------------------------------------------------------------------------
+export const people = sqliteTable("people", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  // nameKey(name) from src/lib/names.ts — no two people share a name
+  nameKey: text("name_key").notNull().unique(),
+  // The account this person signs in with, if any
+  userId: text("user_id").unique().references(() => users.id),
+  mergedInto: text("merged_into").references((): AnySQLiteColumn => people.id),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+});
+
+export type Person = typeof people.$inferSelect;
 
 // ---------------------------------------------------------------------------
 // App-wide settings — key/value store for admin-configured options

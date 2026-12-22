@@ -9,6 +9,7 @@ Built for real-world game nights and designed to run in Docker
 ## 🚀 Features
 
 -   Start a new game by selecting a game and adding named players
+-   Pick players who have played before, and connect an account to its player
 -   Enforces player limits per game
 -   Track scores round-by-round or per hand
 -   View running totals in real time
@@ -40,7 +41,6 @@ Built for real-world game nights and designed to run in Docker
 ## 🛠️ Future Improvements
 
 -   Custom rules per game
--   Saved players
 -   Export/import history
 -   PWA / installable app
 -   Multi-device sync

@@ -37,6 +37,16 @@ export default function HomePage() {
   const [games, setGames] = useState<GameInfo[]>([]);
   const [recentSessions, setRecentSessions] = useState<SessionSummary[]>([]);
   const [showLoginHint, setShowLoginHint] = useState(false);
+  // Signed in, but not yet connected to the player they are in games
+  const [needsPlayer, setNeedsPlayer] = useState(false);
+  const userId = authSession?.user.id;
+  useEffect(() => {
+    if (!userId || userId === "local-admin") return;
+    fetch("/api/user/profile")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { personId: string | null } | null) => setNeedsPlayer(d !== null && d.personId === null))
+      .catch(() => {});
+  }, [userId]);
 
   useEffect(() => {
     fetch("/api/config").then((r) => r.json()).then((d) => setAuthEnabled(d.authEnabled));
@@ -115,6 +125,23 @@ export default function HomePage() {
       </header>
 
       <main className="flex-1 px-5 pb-10 space-y-8">
+        {needsPlayer && (
+          <Link href="/profile" className="block">
+            <Card>
+              <CardBody>
+                <div className="flex items-center gap-3">
+                  <User size={18} className="text-accent-light shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-medium text-slate-200 text-sm">Which player are you?</div>
+                    <p className="text-xs text-slate-500 mt-0.5">Connect your account to see your own stats</p>
+                  </div>
+                  <ChevronRight size={14} className="text-slate-500 shrink-0" />
+                </div>
+              </CardBody>
+            </Card>
+          </Link>
+        )}
+
         {/* Game selection */}
         <section>
           <h2 className="text-xs font-bold uppercase tracking-widest text-slate-500 mb-3">

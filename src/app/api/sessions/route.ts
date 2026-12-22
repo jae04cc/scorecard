@@ -3,7 +3,8 @@ import { db } from "@/lib/db";
 import { sessions, sessionPlayers } from "@/lib/db/schema";
 import { generateId } from "@/lib/utils";
 import { getGame } from "@/lib/games";
-import { getActor, requireUser } from "@/lib/authz";
+import { getActor, peopleErrorResponse, requireUser } from "@/lib/authz";
+import { loadDirectory, resolvePlayers, withCurrentNames } from "@/lib/people";
 import { and, desc, eq } from "drizzle-orm";
 
 // Reads the database per-request — must never be prerendered at build time,
@@ -16,6 +17,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const { authEnabled, userId, isAdmin } = await getActor();
+    const directory = await loadDirectory();
 
     const statusFilter = status
       ? eq(sessions.status, status as "active" | "completed" | "abandoned")
@@ -28,7 +30,7 @@ export async function GET(req: NextRequest) {
         orderBy: [desc(sessions.createdAt)],
         where: statusFilter,
       });
-      return NextResponse.json(rows.map((r) => ({ ...r, authEnabled: false })));
+      return NextResponse.json(rows.map((r) => ({ ...withCurrentNames(directory, r), authEnabled: false })));
     }
 
     // Auth is enabled — check who's asking
@@ -44,7 +46,7 @@ export async function GET(req: NextRequest) {
         where: statusFilter,
       });
       return NextResponse.json(rows.map((r) => ({
-        ...r,
+        ...withCurrentNames(directory, r),
         authEnabled: true,
         ownerName: r.user
           ? (r.user.firstName ?? r.user.name?.split(" ")[0] ?? null)
@@ -62,7 +64,7 @@ export async function GET(req: NextRequest) {
       orderBy: [desc(sessions.createdAt)],
       where,
     });
-    return NextResponse.json(rows);
+    return NextResponse.json(rows.map((r) => withCurrentNames(directory, r)));
   } catch (err) {
     console.error(err);
     return NextResponse.json({ error: "Failed to fetch sessions" }, { status: 500 });
@@ -86,12 +88,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `Unknown game: ${gameId}` }, { status: 400 });
     }
 
+    if (!Array.isArray(playerNames) || playerNames.some((n) => typeof n !== "string")) {
+      return NextResponse.json({ error: "playerNames is required" }, { status: 400 });
+    }
+
     if (playerNames.length < game.minPlayers || playerNames.length > game.maxPlayers) {
       return NextResponse.json(
         { error: `${game.name} requires ${game.minPlayers}–${game.maxPlayers} players. Got ${playerNames.length}.` },
         { status: 400 }
       );
     }
+
+    const resolved = await resolvePlayers(playerNames);
 
     // The break-glass local admin isn't a real row in `users`, so its id can't
     // be stored as an owner without violating the foreign key. Games it creates
@@ -133,10 +141,11 @@ export async function POST(req: NextRequest) {
       return null;
     };
 
-    const players = playerNames.map((name, idx) => ({
+    const players = resolved.map(({ name, personId }, idx) => ({
       id: generateId(),
       sessionId,
-      name: name.trim(),
+      name,
+      personId,
       position: idx,
       team: teamForIndex(idx),
       active: true,
@@ -146,7 +155,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ id: sessionId, players }, { status: 201 });
   } catch (err) {
-    console.error(err);
-    return NextResponse.json({ error: "Failed to create session" }, { status: 500 });
+    return peopleErrorResponse(err, "Failed to create session");
   }
 }

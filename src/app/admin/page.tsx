@@ -1,10 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Shield, Users, Settings, Save, Check, ChevronDown, Globe, AlertCircle, Home } from "lucide-react";
+import { ArrowLeft, Shield, Users, Medal, Settings, Save, Check, ChevronDown, Globe, AlertCircle, Home } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
+import { PlayersAdmin } from "@/components/PlayersAdmin";
 import { cn, formatDateTime } from "@/lib/utils";
 import { DEFAULT_MIN_GAMES_TO_RANK } from "@/lib/leaderboard";
 
@@ -42,7 +43,7 @@ const DEFAULTS: AppSettings = {
   has_local_admin: "false",
 };
 
-type Tab = "settings" | "users";
+type Tab = "settings" | "players" | "users";
 
 // ── Page ───────────────────────────────────────────────────────────────────
 export default function AdminPage() {
@@ -222,6 +223,7 @@ export default function AdminPage() {
         <div className="flex gap-1 bg-surface-card rounded-xl p-1">
           {([
             { id: "settings" as Tab, label: "Settings", icon: Settings },
+            { id: "players" as Tab, label: "Players", icon: Medal },
             { id: "users" as Tab, label: "Users", icon: Users },
           ]).map(({ id, label, icon: Icon }) => (
             <button
@@ -500,6 +502,13 @@ export default function AdminPage() {
             </Button>
           </footer>
         </>
+      )}
+
+      {/* ── Players tab ── */}
+      {activeTab === "players" && (
+        <main className="flex-1 px-5 pb-10">
+          <PlayersAdmin accounts={userList} />
+        </main>
       )}
 
       {/* ── Users tab ── */}
