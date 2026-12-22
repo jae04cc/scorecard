@@ -135,55 +135,98 @@ describe("merging", () => {
 
   it("refuses two players who met in a game, or who both have accounts", async () => {
     await expect(lib.mergePeople(await id("jak"), await id("Jake"))).rejects.toThrow("played in the same game");
-    await lib.linkPerson(await id("Jacob"), "u1");
-    await lib.linkPerson(await id("Jake"), "u2");
-    await expect(lib.mergePeople(await id("Jacob"), await id("Jake"))).rejects.toThrow("each have their own account");
-  });
-
-  it("moves the account to the player that stays", async () => {
-    await lib.linkPerson(await id("Jacob"), "u1");
-    await lib.mergePeople(await id("Jacob"), await id("Jake"));
-    expect((await lib.loadDirectory()).forUser("u1")?.name).toBe("Jake");
+    const one = await lib.ensurePersonForUser("u1");
+    const two = await lib.ensurePersonForUser("u2");
+    await expect(lib.mergePeople(one.id, two.id)).rejects.toThrow("each have their own account");
   });
 });
 
 describe("accounts", () => {
-  it("claims a player, then adds another one's games to it", async () => {
-    await lib.claimPerson("u1", await id("Jake"));
-    await lib.claimPerson("u1", await id("Jacob"));
-    expect(await summary()).toMatchObject({ Jake: [4, "Jacob"] });
-    await expect(lib.claimPerson("u2", await id("Jacob"))).rejects.toThrow("belongs to another account");
+  const user = (userId: string, name: string | null, firstName: string | null = null) =>
+    client.execute({ sql: "UPDATE users SET name = ?, first_name = ? WHERE id = ?", args: [name, firstName, userId] });
+
+  it("adds a player under the first name, once", async () => {
+    await user("u1", "Kim Lee");
+    const kim = await lib.ensurePersonForUser("u1");
+    expect(kim).toMatchObject({ name: "Kim", userId: "u1" });
+    expect(await lib.ensurePersonForUser("u1")).toEqual(kim);
   });
 
-  it("points to the player to claim when a new account picks a name in use", async () => {
-    await expect(lib.setNameForUser("u1", "sam")).rejects.toMatchObject({ status: 409, claimableId: await id("Sam") });
-    await lib.claimPerson("u2", await id("Sam"));
-    await expect(lib.setNameForUser("u1", "sam")).rejects.toMatchObject({ claimableId: undefined });
-    await lib.setNameForUser("u1", "xX Ace Xx");
-    expect((await lib.loadDirectory()).forUser("u1")?.name).toBe("xX Ace Xx");
+  it("leaves a past player with the same name alone, and uses a longer name", async () => {
+    await user("u1", "Jake Ebersole");
+    await user("u2", "Jake Ebersole");
+    expect((await lib.ensurePersonForUser("u1")).name).toBe("Jake Ebersole");
+    expect((await lib.ensurePersonForUser("u2", ["jake", "jakee"])).name).toBe("jakee");
+    expect(await summary()).toMatchObject({ Jake: [3] });
   });
 
-  it("keeps the old name working after a rename, and allows going back", async () => {
-    await lib.claimPerson("u1", await id("Jake"));
-    await lib.setNameForUser("u1", "Maverick");
+  it("never shows an email address, and numbers names when nothing else is free", async () => {
+    await user("u1", "kim@example.com");
+    expect((await lib.ensurePersonForUser("u1", [undefined, "kim@example.com"])).name).toBe("New player");
+    await user("u2", "Jake");
+    expect((await lib.ensurePersonForUser("u2")).name).toBe("Jake 2");
+  });
+
+  it("gives every account a different player when they arrive together", async () => {
+    await user("u1", "Kim");
+    await user("u2", "Kim");
+    const names = await Promise.all(["u1", "u2", "u1"].map((u) => lib.ensurePersonForUser(u)));
+    expect(new Set(names.map((p) => p.id)).size).toBe(2);
+    expect(names[0].id).toBe(names[2].id);
+  });
+
+  it("adds players for accounts that signed in before accounts had one", async () => {
+    await user("u1", "Kim Lee");
+    await user("u2", "Alex Poe", "Al");
+    await lib.ensurePeopleForUsers();
+    expect(await summary()).toMatchObject({ Kim: [0], Al: [0] });
+  });
+
+  it("stays with its own player when merged either way, and separating undoes it", async () => {
+    await user("u1", "Jake Ebersole");
+    const mine = await lib.ensurePersonForUser("u1");
+    for (const [from, into] of [[await id("Jake"), mine.id], [mine.id, await id("Jake")]]) {
+      await lib.mergePeople(from, into);
+      expect(await summary()).toMatchObject({ "Jake Ebersole": [3, "Jake"] });
+      await lib.separatePerson(await id("Jake"));
+      expect(await summary()).toMatchObject({ "Jake Ebersole": [0], Jake: [3] });
+      expect((await lib.loadDirectory()).forUser("u1")?.id).toBe(mine.id);
+    }
+  });
+
+  it("starts over with a new player when unlinked", async () => {
+    await user("u1", "Kim Lee");
+    const old = await lib.ensurePersonForUser("u1");
+    await lib.unlinkPerson(old.id);
+    expect((await lib.loadDirectory()).forUser("u1")).toMatchObject({ name: "Kim Lee" });
+    expect((await lib.loadDirectory()).get(old.id)).toMatchObject({ name: "Kim", userId: null });
+  });
+});
+
+describe("renaming", () => {
+  it("keeps the old name working, and allows going back", async () => {
+    const jake = await id("Jake");
+    await lib.renamePerson(jake, "Maverick");
     expect(await summary()).toMatchObject({ Maverick: [3, "Jake"] });
     expect(await lib.resolvePlayers(["jake"])).toMatchObject([{ name: "Maverick" }]);
-    await lib.setNameForUser("u1", "Jake");
+    await lib.renamePerson(jake, "Jake");
     expect(await summary()).toMatchObject({ Jake: [3, "Maverick"] });
-    // Nobody played as Maverick, so letting go of it frees the name
+    // Nobody played as Maverick, so separating it frees the name
     await lib.separatePerson(await id("Maverick"));
     expect(await summary()).toEqual({ Jake: [3], Sam: [3], jak: [1], Jacob: [1] });
   });
 
   it("rejects names that can't be used", async () => {
+    await expect(lib.renamePerson(await id("Jake"), "sam")).rejects.toMatchObject({ status: 409 });
     for (const name of ["  ", "Player 4", "x".repeat(31)]) {
-      await expect(lib.setNameForUser("u1", name)).rejects.toMatchObject({ status: 400 });
+      await expect(lib.renamePerson(await id("Jake"), name)).rejects.toMatchObject({ status: 400 });
     }
   });
 });
 
 it("shows only people from an account's own games when asked to", async () => {
   await client.execute("UPDATE sessions SET user_id = 'u1' WHERE id = (SELECT session_id FROM session_players WHERE name = 'Jacob')");
-  await lib.setNameForUser("u1", "Me");
+  await client.execute("UPDATE users SET name = 'Me' WHERE id = 'u1'");
+  await lib.ensurePersonForUser("u1");
   expect((await lib.listPeople("u1")).map((p) => [p.name, p.games])).toEqual([["Jacob", 1], ["Sam", 1], ["Me", 0]]);
 });

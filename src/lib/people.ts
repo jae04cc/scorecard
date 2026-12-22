@@ -1,6 +1,6 @@
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { eq, inArray, or } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { people, sessionPlayers, sessions, type Person } from "@/lib/db/schema";
+import { people, sessionPlayers, sessions, users, type Person } from "@/lib/db/schema";
 import { generateId } from "@/lib/utils";
 import { MAX_NAME_LENGTH, cleanName, isPlaceholderName, nameKey } from "@/lib/names";
 
@@ -15,9 +15,7 @@ import { MAX_NAME_LENGTH, cleanName, isPlaceholderName, nameKey } from "@/lib/na
 export class PeopleError extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 404 | 409 = 409,
-    // The existing person whose name got in the way, when they have no account
-    readonly claimableId?: string
+    readonly status: 400 | 404 | 409 = 409
   ) {
     super(message);
   }
@@ -150,11 +148,16 @@ const hasPlayed = async (personIds: string[]) =>
   (await db.select({ id: sessionPlayers.id }).from(sessionPlayers).where(inArray(sessionPlayers.personId, personIds)).limit(1))
     .length > 0;
 
-/** Makes `fromId` another name for `intoId`. Their games count together. */
+/**
+ * Makes one person another name for the other, so their games count together.
+ * That is `fromId`, unless only they have an account: an account always keeps
+ * its own person, which is what lets separatePerson undo any merge.
+ */
 export async function mergePeople(fromId: string, intoId: string): Promise<void> {
   const directory = await loadDirectory();
-  const from = requireRoot(directory, fromId);
-  const into = requireRoot(directory, intoId);
+  let from = requireRoot(directory, fromId);
+  let into = requireRoot(directory, intoId);
+  if (from.userId && !into.userId) [from, into] = [into, from];
   if (from.id === into.id) throw new PeopleError("Those are already the same player.", 400);
   if (from.userId && into.userId) {
     throw new PeopleError(`${from.name} and ${into.name} each have their own account.`);
@@ -168,13 +171,10 @@ export async function mergePeople(fromId: string, intoId: string): Promise<void>
     );
   }
 
-  await db.batch([
-    db
-      .update(people)
-      .set({ mergedInto: into.id, userId: null })
-      .where(or(eq(people.id, from.id), eq(people.mergedInto, from.id))),
-    db.update(people).set({ userId: into.userId ?? from.userId }).where(eq(people.id, into.id)),
-  ]);
+  await db
+    .update(people)
+    .set({ mergedInto: into.id })
+    .where(or(eq(people.id, from.id), eq(people.mergedInto, from.id)));
 }
 
 /** Undoes a merge. A name nobody has played under is dropped instead. */
@@ -199,11 +199,11 @@ function checkName(name: string): string {
 
 function nameTaken(directory: Directory, holder: Person): PeopleError {
   const root = directory.rootOf(holder.id)!;
-  const message =
+  return new PeopleError(
     root.id === holder.id
       ? `There is already a player called ${root.name}.`
-      : `${holder.name} is another name for ${root.name}.`;
-  return new PeopleError(message, 409, root.userId ? undefined : root.id);
+      : `${holder.name} is another name for ${root.name}.`
+  );
 }
 
 /** Changes the name a person goes by. The old one keeps finding them. */
@@ -246,40 +246,53 @@ export async function renamePerson(personId: string, newName: string): Promise<v
   }
 }
 
-/** Sets the name an account plays under, adding their person if they have none. */
-export async function setNameForUser(userId: string, newName: string): Promise<void> {
-  const directory = await loadDirectory();
-  const mine = directory.forUser(userId);
-  if (mine) return renamePerson(mine.id, newName);
-  const name = checkName(newName);
-  const holder = directory.named(name);
-  if (holder) throw nameTaken(directory, holder);
-  await db.insert(people).values({ id: generateId(), name, nameKey: nameKey(name), userId, createdAt: new Date() });
-}
-
 /**
- * Says that this account is that person. Someone who already has a person gets
- * the games added to it under their own name.
+ * The person an account plays as, added the first time under a name from SSO:
+ * their first name, or a longer one if a past player has that. An admin merges
+ * that past player in if it is them.
  */
-export async function claimPerson(userId: string, personId: string): Promise<void> {
-  const directory = await loadDirectory();
-  const person = requireRoot(directory, personId);
-  if (person.userId === userId) return;
-  if (person.userId) throw new PeopleError(`${person.name} already belongs to another account.`);
-  const mine = directory.forUser(userId);
-  if (mine) return mergePeople(person.id, mine.id);
-  await db.update(people).set({ userId }).where(and(eq(people.id, person.id), isNull(people.userId)));
+export async function ensurePersonForUser(userId: string, ssoNames: unknown[] = []): Promise<Person> {
+  let directory = await loadDirectory();
+  let mine = directory.forUser(userId);
+  if (mine) return mine;
+
+  const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
+  if (!user) throw new PeopleError("Account not found", 404);
+  const names = [user.firstName, user.name?.trim().split(/\s+/)[0], user.name, ...ssoNames]
+    .filter((n): n is string => typeof n === "string")
+    .map(cleanName)
+    // Some providers send an email address as the name, which others would see
+    .filter((n) => n && n.length <= MAX_NAME_LENGTH && !n.includes("@") && !isPlaceholderName(n));
+  if (names.length === 0) names.push("New player");
+
+  // Someone else can take the name in between, so look again until it's ours
+  while (!mine) {
+    let name = names.find((n) => !directory.named(n));
+    for (let i = 2; !name; i++) {
+      const numbered = `${names[0].slice(0, MAX_NAME_LENGTH - 5)} ${i}`;
+      if (!directory.named(numbered)) name = numbered;
+    }
+    await db
+      .insert(people)
+      .values({ id: generateId(), name, nameKey: nameKey(name), userId, createdAt: new Date() })
+      .onConflictDoNothing();
+    directory = await loadDirectory();
+    mine = directory.forUser(userId);
+  }
+  return mine;
 }
 
-/** Links a person to an account, or to none. For admins. */
-export async function linkPerson(personId: string, userId: string | null): Promise<void> {
-  const directory = await loadDirectory();
-  const person = requireRoot(directory, personId);
-  const current = userId ? directory.forUser(userId) : undefined;
-  if (current && current.id !== person.id) {
-    throw new PeopleError(`That account already plays as ${current.name}. Merge the two players instead.`);
-  }
-  await db.update(people).set({ userId }).where(eq(people.id, person.id));
+/** Adds the people of accounts that last signed in before accounts had one. */
+export async function ensurePeopleForUsers(): Promise<void> {
+  for (const user of await db.select({ id: users.id }).from(users)) await ensurePersonForUser(user.id);
+}
+
+/** Takes a person away from their account, which starts over with a new one. */
+export async function unlinkPerson(personId: string): Promise<void> {
+  const person = requireRoot(await loadDirectory(), personId);
+  if (!person.userId) return;
+  await db.update(people).set({ userId: null }).where(eq(people.id, person.id));
+  await ensurePersonForUser(person.userId);
 }
 
 export interface PersonSummary {

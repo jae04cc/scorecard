@@ -24,7 +24,6 @@ export async function GET() {
         name: p.name,
         aliases: p.aliases.map((a) => a.name),
         games: p.games,
-        hasAccount: p.userId !== null,
       }))
     );
   } catch (err) {

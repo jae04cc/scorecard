@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { appSettings, users } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { verifyPassword } from "@/lib/password";
+import { ensurePersonForUser } from "@/lib/people";
 
 // ---------------------------------------------------------------------------
 // Type augmentation — adds `id`, `role`, and `firstName` to the session user
@@ -151,6 +152,14 @@ export const { handlers, auth, signIn, signOut } = NextAuth(async () => {
             token.userId = id;
             token.firstName = null;
           }
+
+          // Their player in games. Signing in still works if this doesn't: it
+          // is tried again when they open their profile.
+          await ensurePersonForUser(token.userId as string, [
+            profile.given_name,
+            profile.nickname,
+            profile.preferred_username,
+          ]).catch((err) => console.error("Could not add a player for the account", err));
         }
         return token;
       },

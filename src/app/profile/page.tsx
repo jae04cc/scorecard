@@ -38,7 +38,6 @@ interface UserProfile {
   lastName: string | null;
   name: string | null;
   email: string | null;
-  playerName: string | null;
 }
 
 export default function ProfilePage() {
@@ -79,8 +78,8 @@ export default function ProfilePage() {
     }
   }, [isOidc]);
 
-  // The player this account is in games. Undefined until known.
-  const [person, setPerson] = useState<MyPerson | null | undefined>(undefined);
+  // The player this account is in games
+  const [person, setPerson] = useState<MyPerson | null>(null);
   useEffect(() => {
     if (!isOidc) return;
     fetch("/api/user/person")
@@ -190,9 +189,7 @@ export default function ProfilePage() {
               </Badge>
             </div>
 
-            {isOidc && profile && person !== undefined && (
-              <MyPlayerCard person={person} suggestedName={profile.playerName ?? ""} onChange={setPerson} />
-            )}
+            {person && <MyPlayerCard person={person} onChange={setPerson} />}
 
             {/* Name editing — only for OIDC users */}
             {isOidc && (

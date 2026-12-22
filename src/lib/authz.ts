@@ -57,7 +57,7 @@ export const notFound = (what = "Session") =>
 /** The reply for a PeopleError; anything else is logged and reported as `fallback`. */
 export function peopleErrorResponse(err: unknown, fallback: string): NextResponse {
   if (err instanceof PeopleError) {
-    return NextResponse.json({ error: err.message, claimableId: err.claimableId }, { status: err.status });
+    return NextResponse.json({ error: err.message }, { status: err.status });
   }
   console.error(err);
   return NextResponse.json({ error: fallback }, { status: 500 });

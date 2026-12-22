@@ -5,5 +5,7 @@ export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     const { runMigrations } = await import("@/lib/db");
     await runMigrations();
+    const { ensurePeopleForUsers } = await import("@/lib/people");
+    await ensurePeopleForUsers();
   }
 }

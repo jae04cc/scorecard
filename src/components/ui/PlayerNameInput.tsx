@@ -11,28 +11,24 @@ export interface PersonOption {
   // Other names that find this person
   aliases: string[];
   games: number;
-  hasAccount: boolean;
 }
 
-/**
- * Everyone who can be picked, most recently played first. Empty until loaded,
- * and loaded again when `reloadOn` changes.
- */
-export function usePeople(reloadOn?: unknown): PersonOption[] {
+/** Everyone who can be picked, most recently played first. Empty until loaded. */
+export function usePeople(): PersonOption[] {
   const [people, setPeople] = useState<PersonOption[]>([]);
   useEffect(() => {
     fetch("/api/people")
       .then((r) => r.json())
       .then((data) => Array.isArray(data) && setPeople(data))
       .catch(() => {});
-  }, [reloadOn]);
+  }, []);
   return people;
 }
 
 const MAX_SHOWN = 6;
 
 /** People whose name, or another name of theirs, contains the text. Names that start with it come first. */
-export function searchPeople(people: PersonOption[], text: string): PersonOption[] {
+function searchPeople(people: PersonOption[], text: string): PersonOption[] {
   const query = nameKey(text);
   if (!query) return people;
   const rank = (p: PersonOption) => {
