@@ -25,9 +25,11 @@ import { StandingsBar } from "@/components/game/StandingsBar";
 import { RoundEntryModal } from "@/components/game/RoundEntryModal";
 import { CheatSheet } from "@/components/game/CheatSheet";
 import { DownforceScorecard } from "@/components/game/DownforceScorecard";
-import { computeStandings, getGame, type GameDefinition } from "@/lib/games";
+import { getGame, type GameDefinition } from "@/lib/games";
+import { computeResult, getTargetKey, type RoundEntry, type ScoredEntry, type SessionResult } from "@/lib/games/scoring";
 import { gameLabel } from "@/lib/gameLabel";
-import { cn, formatDateTime, toProperCase, liveProperCase, findDuplicateName } from "@/lib/utils";
+import { cn, formatDateTime, generateId, toProperCase, liveProperCase, findDuplicateName } from "@/lib/utils";
+import { onRoundQueue, requestRoundSync } from "@/lib/offline";
 
 interface SessionData {
   id: string;
@@ -49,6 +51,8 @@ interface SessionData {
     createdAt: number;
     scores: Array<{ playerId: string; score: number; metadata: string }>;
   }>;
+  // Worked out by the server
+  result: SessionResult;
 }
 
 function haptic() {
@@ -78,6 +82,9 @@ export default function GamePage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [localSettings, setLocalSettings] = useState<Record<string, unknown>>({});
 
+  // Rounds saved on this device that the server doesn't have yet
+  const [pendingSync, setPendingSync] = useState(false);
+
   const [actionLoading, setActionLoading] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -101,6 +108,16 @@ export default function GamePage() {
     init();
   }, [sessionId, router]);
 
+  useEffect(
+    () =>
+      onRoundQueue(({ waiting }) => {
+        const isWaiting = waiting.includes(sessionId);
+        setPendingSync(isWaiting);
+        if (!isWaiting) refresh().catch(() => {});
+      }),
+    [refresh, sessionId]
+  );
+
   if (loading || !session || !game) {
     return (
       <div className="flex items-center justify-center min-h-screen">
@@ -122,52 +139,88 @@ export default function GamePage() {
   const settings = JSON.parse(session.settings ?? "{}");
   const activePlayers = session.players.filter((p) => p.active);
 
-  const allScores = session.rounds.flatMap((r) =>
-    r.scores.map((s) => ({ ...s, roundNumber: r.roundNumber }))
-  );
-  const standings = computeStandings(game, activePlayers, allScores, settings);
-
-  const winCondition = game.winCondition;
-  const targetScoreFromSettings =
-    (game.targetScoreSettingKey ? (settings[game.targetScoreSettingKey] as number | undefined) : undefined) ??
-    (settings["targetScore"] as number | undefined);
-  const targetScore =
-    (targetScoreFromSettings && targetScoreFromSettings > 0 ? targetScoreFromSettings : undefined) ??
-    (winCondition.type === "target" || winCondition.type === "highest" || winCondition.type === "lowest"
-      ? (winCondition as { targetScore?: number }).targetScore
-      : undefined);
-
-  // Lowest-wins games are played *until* someone hits the target, so "first to"
-  // would read backwards for them.
-  const lowestWins =
-    winCondition.type === "lowest" ||
-    (winCondition.type === "target" && winCondition.direction === "until-exceeded");
-  const targetLabel =
-    targetScore === undefined
-      ? null
-      : lowestWins
-        ? `Ends at ${targetScore}`
-        : `First to ${targetScore}`;
+  const { standings, targetLabel, lowestWins } = session.result;
+  const targetScore = session.result.targetScore ?? undefined;
 
   const hasWinner = standings.some((s) => s.isWinning);
 
   // --- Handlers ---
 
-  const handleAddRound = async (
-    entries: Array<{ playerId: string; score: number; metadata: Record<string, number> }>
-  ) => {
-    const res = await fetch(`/api/sessions/${sessionId}/rounds`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ entries }),
+  // Shows a change to the rounds that is waiting on this device to be sent.
+  // The same scoring code runs here and on the server, so the totals are the
+  // ones the server will arrive at.
+  const showPendingRounds = (change: (rounds: SessionData["rounds"]) => SessionData["rounds"]) => {
+    setPendingSync(true);
+    setSession((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, rounds: change(prev.rounds) };
+      return { ...next, result: computeResult(game, next) };
     });
-    // 202 means the SW queued it for offline sync — treat as success
-    if (!res.ok && res.status !== 202) {
-      const data = await res.json();
+    // The connection may already be back
+    requestRoundSync();
+  };
+
+  // Sends a change to the rounds. Resolves to true when the server has it, or
+  // false when the service worker kept it to send later (202).
+  const sendRound = async (method: "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<boolean> => {
+    const res = await fetch(`/api/sessions/${sessionId}/rounds${path}`, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    // Deleting a round that is already gone is still a delete
+    if (!res.ok && !(method === "DELETE" && res.status === 404)) {
+      const data = await res.json().catch(() => ({}));
       throw new Error(data.error ?? "Failed to save round");
     }
+    return res.status !== 202;
+  };
+
+  const toStoredScores = (scores: ScoredEntry[]) =>
+    scores.map((s) => ({ playerId: s.playerId, score: s.score, metadata: JSON.stringify(s.metadata) }));
+
+  const handleAddRound = async (entries: RoundEntry[], scores: ScoredEntry[]) => {
+    // Choosing the id here lets a retry be recognised as the same round, and
+    // lets the round be edited before it has been sent
+    const id = generateId();
+    const saved = await sendRound("POST", "", { id, entries });
     haptic();
-    if (res.status !== 202) await refresh();
+    if (saved) await refresh();
+    else {
+      showPendingRounds((rounds) => [
+        ...rounds,
+        {
+          id,
+          roundNumber: (rounds[rounds.length - 1]?.roundNumber ?? 0) + 1,
+          label: null,
+          createdAt: Date.now(),
+          scores: toStoredScores(scores),
+        },
+      ]);
+    }
+  };
+
+  const handleUpdateRound = async (roundId: string, entries: RoundEntry[], scores: ScoredEntry[]) => {
+    const saved = await sendRound("PUT", `/${roundId}`, { entries });
+    haptic();
+    if (saved) await refresh();
+    else {
+      showPendingRounds((rounds) =>
+        rounds.map((r) => (r.id === roundId ? { ...r, scores: toStoredScores(scores) } : r))
+      );
+    }
+  };
+
+  // Resolves to false when the delete is waiting to be sent
+  const deleteRound = async (roundId: string): Promise<boolean> => {
+    try {
+      const saved = await sendRound("DELETE", `/${roundId}`);
+      if (!saved) showPendingRounds((rounds) => rounds.filter((r) => r.id !== roundId));
+      return saved;
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "Failed to delete round");
+      return true;
+    }
   };
 
   const handleEditRound = (roundId: string) => {
@@ -177,15 +230,13 @@ export default function GamePage() {
 
   const handleDeleteRound = async (roundId: string) => {
     if (!confirm("Delete this round?")) return;
-    await fetch(`/api/sessions/${sessionId}/rounds/${roundId}`, { method: "DELETE" });
-    await refresh();
+    if (await deleteRound(roundId)) await refresh();
   };
 
   const handleUndoRound = async () => {
     if (session.rounds.length === 0) return;
     const lastRound = session.rounds[session.rounds.length - 1];
-    await fetch(`/api/sessions/${sessionId}/rounds/${lastRound.id}`, { method: "DELETE" });
-    await refresh();
+    if (await deleteRound(lastRound.id)) await refresh();
   };
 
   const handleAddPlayer = async () => {
@@ -299,11 +350,12 @@ export default function GamePage() {
   const handleReset = async () => {
     setActionLoading(true);
     try {
+      let allSaved = true;
       for (const r of session.rounds) {
-        await fetch(`/api/sessions/${sessionId}/rounds/${r.id}`, { method: "DELETE" });
+        if (!(await deleteRound(r.id))) allSaved = false;
       }
       setResetOpen(false);
-      await refresh();
+      if (allSaved) await refresh();
     } finally {
       setActionLoading(false);
     }
@@ -317,8 +369,8 @@ export default function GamePage() {
     ? Object.fromEntries(
         editingRound.scores.map((s) => {
           const player = session.players.find((p) => p.id === s.playerId);
-          const key = player?.team ?? s.playerId;
-          return [key, JSON.parse(s.metadata ?? "{}")];
+          const key = player ? getTargetKey(game, player) : s.playerId;
+          return [key, { score: s.score, ...JSON.parse(s.metadata ?? "{}") }];
         })
       )
     : undefined;
@@ -380,7 +432,7 @@ export default function GamePage() {
         {/* Standings bar */}
         <StandingsBar
           standings={standings}
-          winConditionType={winCondition.type}
+          winConditionType={game.winCondition.type}
           targetScore={targetScore}
           lowestWins={lowestWins}
         />
@@ -388,6 +440,12 @@ export default function GamePage() {
 
       {/* Main content */}
       <main className="flex-1 px-4 py-4 space-y-4 overflow-x-hidden">
+        {pendingSync && (
+          <p className="text-center text-xs text-slate-500">
+            Scores are saved on this device and will sync when you&apos;re back online.
+          </p>
+        )}
+
         {/* Win notification */}
         {hasWinner && session.status === "active" && (() => {
           const winners = standings.filter((s) => s.isWinning);
@@ -507,10 +565,10 @@ export default function GamePage() {
               <Button variant="danger" size="sm" onClick={handleDelete} loading={actionLoading} className="shrink-0">
                 Delete
               </Button>
-              <Button variant="secondary" size="sm" onClick={() => handleSave("/new")} loading={actionLoading} className="shrink-0">
+              <Button variant="secondary" size="sm" onClick={() => handleSave("/new")} loading={actionLoading} disabled={pendingSync} className="shrink-0">
                 New Game
               </Button>
-              <Button size="md" className="flex-1" onClick={() => handleSave("/")} loading={actionLoading}>
+              <Button size="md" className="flex-1" onClick={() => handleSave("/")} loading={actionLoading} disabled={pendingSync}>
                 <CheckCircle size={16} />
                 Save
               </Button>
@@ -544,6 +602,7 @@ export default function GamePage() {
                   setEndWonGame(null);
                   setEndGameOpen(true);
                 }}
+                disabled={pendingSync}
                 className="shrink-0"
               >
                 <CheckCircle size={16} />
@@ -581,19 +640,7 @@ export default function GamePage() {
         initialValues={editingInitialValues}
         onSubmit={
           editingRoundId
-            ? async (entries) => {
-                const res = await fetch(
-                  `/api/sessions/${sessionId}/rounds/${editingRoundId}`,
-                  {
-                    method: "PUT",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ entries }),
-                  }
-                );
-                if (!res.ok) throw new Error((await res.json()).error);
-                haptic();
-                await refresh();
-              }
+            ? (entries, scores) => handleUpdateRound(editingRoundId, entries, scores)
             : handleAddRound
         }
       />

@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
 import { ScoreTable } from "@/components/game/ScoreTable";
-import { applyManualWinner, computeStandings, getGame, type GameDefinition } from "@/lib/games";
+import { getGame, type GameDefinition } from "@/lib/games";
+import type { SessionResult } from "@/lib/games/scoring";
 import { gameLabel } from "@/lib/gameLabel";
 import { formatDateTimeRange, liveProperCase, toProperCase } from "@/lib/utils";
 import { cn } from "@/lib/utils";
@@ -34,6 +35,8 @@ interface SessionData {
     createdAt: number;
     scores: Array<{ playerId: string; score: number; metadata: string }>;
   }>;
+  // Worked out by the server
+  result: SessionResult;
 }
 
 export default function GameHistoryPage() {
@@ -108,16 +111,8 @@ export default function GameHistoryPage() {
     if (!session || !game) return;
     setSharing(true);
     try {
-      const activePlayers = session.players.filter((p) => p.active);
-      const allScores = session.rounds.flatMap((r) =>
-        r.scores.map((s) => ({ ...s, roundNumber: r.roundNumber }))
-      );
       const parsedSettings = JSON.parse(session.settings ?? "{}");
-      let stndgs = computeStandings(game, activePlayers, allScores, parsedSettings);
-      const manualWinnerId = parsedSettings.manualWinnerId as string | undefined;
-      if (manualWinnerId) {
-        stndgs = applyManualWinner(stndgs, manualWinnerId);
-      }
+      const { standings: stndgs } = session.result;
       // For team games deduplicate by team, show all players in that team
       const seen = new Set<string>();
       const shareRows = stndgs.filter((s) => {
@@ -162,24 +157,9 @@ export default function GameHistoryPage() {
 
   const settings = JSON.parse(session.settings ?? "{}");
   const activePlayers = session.players.filter((p) => p.active);
-  const allScores = session.rounds.flatMap((r) =>
-    r.scores.map((s) => ({ ...s, roundNumber: r.roundNumber }))
-  );
-  let standings = computeStandings(game, activePlayers, allScores, settings);
-
-  // Apply manual winner override if set
+  const { standings } = session.result;
+  const targetScore = session.result.targetScore ?? undefined;
   const manualWinnerId = settings.manualWinnerId as string | undefined;
-  if (manualWinnerId) {
-    standings = applyManualWinner(standings, manualWinnerId);
-  }
-
-  const winCondition = game.winCondition;
-  const targetScore =
-    (game.targetScoreSettingKey ? (settings[game.targetScoreSettingKey] as number | undefined) : undefined) ??
-    (settings["targetScore"] as number | undefined) ??
-    (winCondition.type === "target" || winCondition.type === "highest" || winCondition.type === "lowest"
-      ? (winCondition as { targetScore?: number }).targetScore
-      : undefined);
 
   const winners = standings.filter((s) => s.isWinning);
   const winningNames = winners.map((s) => s.playerName).join(" & ");

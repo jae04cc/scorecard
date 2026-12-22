@@ -4,6 +4,15 @@ import { cn } from "@/lib/utils";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import type { GameDefinition } from "@/lib/games/types";
+import {
+  TRIGGER_FIELD,
+  getTargetKey,
+  hasTriggerPlayer as gameHasTriggerPlayer,
+  scoreRound,
+  scoreTargets,
+  type RoundEntry,
+  type ScoredEntry,
+} from "@/lib/games/scoring";
 
 interface Player {
   id: string;
@@ -18,16 +27,12 @@ interface RoundEntryModalProps {
   game: GameDefinition;
   players: Player[];
   settings?: Record<string, unknown>;
-  onSubmit: (
-    entries: Array<{ playerId: string; score: number; metadata: Record<string, number> }>
-  ) => Promise<void>;
+  // `entries` is what to send to the server. `scores` is what it will work out
+  // from them, for showing the round before the server has it.
+  onSubmit: (entries: RoundEntry[], scores: ScoredEntry[]) => Promise<void>;
   initialValues?: Record<string, Record<string, number>>;
   roundNumber?: number;
 }
-
-// Metadata key marking which target ended the round (trigger-player games).
-// Stored alongside the raw fields so an edit can restore the selection.
-const TRIGGER_FIELD = "triggerPlayer";
 
 // Horizontally scrollable bubble picker; home position defaults to 5
 function NumberPicker({
@@ -113,7 +118,7 @@ export function RoundEntryModal({
   const entry = game.scoreEntry;
   const isTeamFields = entry.type === "team-fields";
   const isTextInput = entry.type === "simple" && !!(entry as { textInput?: boolean }).textInput;
-  const hasTriggerPlayer = isTextInput && !!(entry as { triggerPlayer?: boolean }).triggerPlayer;
+  const hasTriggerPlayer = isTextInput && gameHasTriggerPlayer(game);
 
   // One entry target per team (team-fields) or per player (others)
   const entryTargets = isTeamFields
@@ -167,7 +172,7 @@ export function RoundEntryModal({
   const buildInitValues = () => {
     const init: Record<string, Record<string, number>> = {};
     for (const target of entryTargets) {
-      const key = isTeamFields ? (target.team ?? target.id) : target.id;
+      const key = getTargetKey(game, target);
       init[key] = initialValues?.[key] ?? getDefaultFields();
     }
     return init;
@@ -192,7 +197,7 @@ export function RoundEntryModal({
     if (isTextInput) {
       const rawInit: Record<string, string> = {};
       for (const target of entryTargets) {
-        const key = isTeamFields ? (target.team ?? target.id) : target.id;
+        const key = getTargetKey(game, target);
         const score = initValues[key]?.["score"] ?? 0;
         rawInit[key] = score === 0 ? "" : String(score);
       }
@@ -204,7 +209,7 @@ export function RoundEntryModal({
     // save, so losing this selection would silently drop it
     if (hasTriggerPlayer) {
       const restored = entryTargets
-        .map((t) => (isTeamFields ? t.team ?? t.id : t.id))
+        .map((t) => getTargetKey(game, t))
         .find((key) => initValues[key]?.[TRIGGER_FIELD] === 1);
       setTriggerPlayerId(restored ?? null);
     } else {
@@ -228,14 +233,8 @@ export function RoundEntryModal({
     setError(null);
   };
 
-  const computeScore = (fields: Record<string, number>): number => {
-    if (entry.type === "simple") return fields["score"] ?? 0;
-    if (entry.type === "fields" || entry.type === "team-fields") {
-      if (entry.calculateWithSettings) return entry.calculateWithSettings(fields, settings);
-      return entry.calculate(fields);
-    }
-    return 0;
-  };
+  // Scores every target together, so ties (e.g. mostCards) preview as 0 pts
+  const previewScores = scoreTargets(game, values, settings);
 
   const isLastPhase = !phases || currentPhase === phases[phases.length - 1];
 
@@ -254,54 +253,25 @@ export function RoundEntryModal({
   const handleSubmit = async () => {
     setError(null);
 
-    // Apply tie-resolution / normalization if the entry config provides it
-    const normalizedValues = entry.type !== "simple" && entry.normalizeFields
-      ? entry.normalizeFields(values)
-      : values;
-
-    let entries = activePlayers.map((player) => {
-      const targetKey = isTeamFields ? (player.team ?? player.id) : player.id;
-      const rawFields = values[targetKey] ?? getDefaultFields();
-      const normFields = normalizedValues[targetKey] ?? rawFields;
-      // Metadata always holds the pre-penalty values, so re-opening this round
-      // and saving again re-applies the penalty rather than compounding it
-      const metadata = hasTriggerPlayer
-        ? { ...rawFields, [TRIGGER_FIELD]: targetKey === triggerPlayerId ? 1 : 0 }
-        : rawFields;
-      return { playerId: player.id, score: computeScore(normFields), metadata };
+    const entries: RoundEntry[] = activePlayers.map((player) => {
+      const targetKey = getTargetKey(game, player);
+      const fields = values[targetKey] ?? getDefaultFields();
+      return {
+        playerId: player.id,
+        fields: hasTriggerPlayer
+          ? { ...fields, [TRIGGER_FIELD]: targetKey === triggerPlayerId ? 1 : 0 }
+          : fields,
+      };
     });
 
-    // Trigger-player penalty: if selected player doesn't have the lowest score, multiply their score
-    if (hasTriggerPlayer && triggerPlayerId) {
-      const scores = entries.map((e) => e.score);
-      const minScore = Math.min(...scores);
-      const triggerEntry = entries.find((e) => e.playerId === triggerPlayerId);
-      if (triggerEntry && triggerEntry.score > minScore) {
-        const rawMultiplier = settings["triggerPenalty"];
-        const multiplier = typeof rawMultiplier === "number" ? rawMultiplier
-          : typeof rawMultiplier === "string" ? (parseFloat(rawMultiplier) || 2)
-          : 2;
-        entries = entries.map((e) =>
-          e.playerId === triggerPlayerId
-            ? { ...e, score: Math.round(e.score * multiplier) }
-            : e
-        );
-      }
-    }
-
-    // Pass deduplicated (per-team) entries to validation so counts aren't doubled
-    if (game.validateRound) {
-      const deduped = entryTargets.map((target) => {
-        const key = isTeamFields ? (target.team ?? target.id) : target.id;
-        return { playerId: target.id, fields: values[key] ?? getDefaultFields() };
-      });
-      const err = game.validateRound(deduped, settings);
-      if (err) { setError(err); return; }
-    }
+    // The server checks this again. Checking here first gives an answer
+    // straight away, and the only answer there is while offline.
+    const scored = scoreRound(game, activePlayers, entries, settings);
+    if (!scored.ok) { setError(scored.error); return; }
 
     setLoading(true);
     try {
-      await onSubmit(entries);
+      await onSubmit(entries, scored.scores);
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to save round");
@@ -321,14 +291,10 @@ export function RoundEntryModal({
     : null;
 
   const renderTarget = (target: Player) => {
-    const targetKey = isTeamFields ? (target.team ?? target.id) : target.id;
+    const targetKey = getTargetKey(game, target);
     const currentValues = values[targetKey] ?? getDefaultFields();
     const label = getTargetLabel(target);
-    // Use normalized values for preview so ties (e.g. mostCards) show 0 pts correctly
-    const previewFields = entry.type !== "simple" && entry.normalizeFields
-      ? (entry.normalizeFields(values)[targetKey] ?? currentValues)
-      : currentValues;
-    const previewScore = computeScore(previewFields);
+    const previewScore = previewScores[targetKey] ?? 0;
     const showPreview = isLastPhase && allFields.length > 0;
 
     // When a global exclusive selector is shown, append the remaining picker labels to the box header
@@ -631,7 +597,7 @@ export function RoundEntryModal({
               </div>
             )}
             {entryTargets.map((target) => {
-              const targetKey = isTeamFields ? (target.team ?? target.id) : target.id;
+              const targetKey = getTargetKey(game, target);
               const label = getTargetLabel(target);
               const rawText = textInputRaw[targetKey] ?? "";
               // Derive negative state from the raw string itself — no separate state needed

@@ -16,6 +16,9 @@ export async function GET() {
     color: g.color,
     emoji: g.emoji,
     winCondition: g.winCondition,
+    targetScoreSettingKey: g.targetScoreSettingKey,
+    // The input fields only: JSON leaves out the scoring functions, which run here
+    scoreEntry: g.scoreEntry,
     settings: g.settings,
     cheatSheet: g.cheatSheet,
   }));

@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { sessions } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { requireSessionAccess } from "@/lib/authz";
+import { getGame } from "@/lib/games";
+import { computeResult } from "@/lib/games/scoring";
 
 export async function GET(
   _req: NextRequest,
@@ -28,7 +30,9 @@ export async function GET(
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
 
-    return NextResponse.json(session);
+    // Clients show this result as is, so none of them needs to know the rules
+    const game = getGame(session.gameId);
+    return NextResponse.json({ ...session, result: game ? computeResult(game, session) : null });
   } catch (err) {
     console.error(err);
     return NextResponse.json({ error: "Failed to fetch session" }, { status: 500 });

@@ -2,7 +2,7 @@
 // Strategy:
 //  - Navigation requests: network-first with offline fallback
 //  - API GET requests: network-first (no caching — data must be fresh)
-//  - API mutations (POST/PUT/PATCH/DELETE to /api/sessions/*/rounds): queue when offline
+//  - Round mutations (POST/PUT/DELETE to /api/sessions/*/rounds): queue when offline
 //  - Static assets (_next/static): cache-first
 
 const CACHE = "scorecard-v3";
@@ -56,33 +56,80 @@ async function queueRequest(request) {
   });
 }
 
-async function flushQueue() {
+async function readQueue() {
   const db = await openDb();
-  const tx = db.transaction(STORE, "readwrite");
-  const store = tx.objectStore(STORE);
-  const all = await new Promise((res) => {
-    const req = store.getAll();
+  return new Promise((resolve, reject) => {
+    const store = db.transaction(STORE, "readonly").objectStore(STORE);
+    const items = store.getAll();
     const keys = store.getAllKeys();
-    let items, itemKeys;
-    req.onsuccess = () => { items = req.result; if (itemKeys) res({ items, keys: itemKeys }); };
-    keys.onsuccess = () => { itemKeys = keys.result; if (items) res({ items, keys: itemKeys }); };
+    keys.onsuccess = () => resolve(items.result.map((item, i) => ({ ...item, key: keys.result[i] })));
+    keys.onerror = () => reject(keys.error);
   });
+}
 
-  for (let i = 0; i < all.items.length; i++) {
-    const item = all.items[i];
-    try {
-      await fetch(item.url, {
-        method: item.method,
-        headers: item.headers,
-        body: item.body,
-      });
-      // Remove from queue on success
-      const delTx = db.transaction(STORE, "readwrite");
-      delTx.objectStore(STORE).delete(all.keys[i]);
-    } catch {
-      // Leave in queue — will retry on next sync
+async function removeQueued(key) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function sessionOf(url) {
+  return new URL(url).pathname.split("/")[3];
+}
+
+async function hasQueued(sessionId) {
+  const queue = await readQueue().catch(() => []);
+  return queue.some((item) => sessionOf(item.url) === sessionId);
+}
+
+// Statuses that say nothing about the round itself: signed out, busy, or down
+const isTemporary = (status) => status === 401 || status === 408 || status === 429 || status >= 500;
+
+// Sends queued rounds in the order they were entered. A session whose round
+// can't be sent yet keeps the rest of its queue, so rounds never swap places.
+async function sendQueue() {
+  const waiting = new Set();
+  const rejected = [];
+
+  for (;;) {
+    // Read again each time round, to pick up anything queued in the meantime
+    const item = (await readQueue()).find((i) => !waiting.has(sessionOf(i.url)));
+    if (!item) break;
+    const res = await fetch(item.url, {
+      method: item.method,
+      headers: item.headers,
+      body: item.body || undefined,
+    }).catch(() => null);
+    // A page that isn't ours (a hotel or cafe sign-in page) answers with HTML
+    const isApi = !!res && (res.headers.get("content-type") || "").includes("application/json");
+    if (!isApi || isTemporary(res.status)) {
+      waiting.add(sessionOf(item.url));
+      continue;
+    }
+    await removeQueued(item.key);
+    const alreadyGone = item.method === "DELETE" && res.status === 404;
+    if (!res.ok && !alreadyGone) {
+      const body = await res.json().catch(() => ({}));
+      rejected.push(body.error || `Error ${res.status}`);
     }
   }
+
+  for (const client of await self.clients.matchAll()) {
+    client.postMessage({ type: "round-queue", waiting: [...waiting], rejected });
+  }
+  // Failing the sync event makes the browser try again later
+  if (waiting.size > 0) throw new Error("Some rounds are still waiting to be sent");
+}
+
+// One run at a time, so a round is never sent by two of them at once
+let running = null;
+function flushQueue() {
+  running ??= sendQueue().finally(() => { running = null; });
+  return running;
 }
 
 self.addEventListener("sync", (event) => {
@@ -90,6 +137,35 @@ self.addEventListener("sync", (event) => {
     event.waitUntil(flushQueue());
   }
 });
+
+// Safari has no Background Sync, so pages ask for this too
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "sync-rounds") {
+    event.waitUntil(flushQueue().catch(() => {}));
+  }
+});
+
+async function queueRound(request) {
+  await queueRequest(request);
+  if (self.registration.sync) {
+    await self.registration.sync.register(SYNC_TAG).catch(() => {});
+  }
+  return new Response(JSON.stringify({ queued: true, offline: true }), {
+    status: 202,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+async function sendRound(request) {
+  const sessionId = sessionOf(request.url);
+  // Rounds still waiting for this session go first
+  if (await hasQueued(sessionId)) {
+    await flushQueue().catch(() => {});
+    if (await hasQueued(sessionId)) return queueRound(request);
+  }
+  const copy = request.clone();
+  return fetch(request).catch(() => queueRound(copy));
+}
 
 // ── Fetch handler ──────────────────────────────────────────────────────────
 self.addEventListener("fetch", (event) => {
@@ -111,25 +187,13 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Round POST/PUT mutations: queue when offline
+  // Round mutations: queue when offline
   const isRoundMutation =
-    (request.method === "POST" || request.method === "PUT") &&
+    ["POST", "PUT", "DELETE"].includes(request.method) &&
     url.pathname.match(/^\/api\/sessions\/[^/]+\/rounds/);
 
   if (isRoundMutation) {
-    event.respondWith(
-      fetch(request.clone()).catch(async () => {
-        await queueRequest(request.clone());
-        // Try to register background sync
-        if (self.registration.sync) {
-          await self.registration.sync.register(SYNC_TAG);
-        }
-        return new Response(
-          JSON.stringify({ queued: true, offline: true }),
-          { status: 202, headers: { "Content-Type": "application/json" } }
-        );
-      })
-    );
+    event.respondWith(sendRound(request));
     return;
   }
 

@@ -3,6 +3,8 @@ import { db } from "@/lib/db";
 import { rounds, roundScores, sessions } from "@/lib/db/schema";
 import { generateId } from "@/lib/utils";
 import { getGame } from "@/lib/games";
+import { parseSettings, scoreRound } from "@/lib/games/scoring";
+import { isClientRoundId, readRoundEntries } from "@/lib/rounds";
 import { eq, max } from "drizzle-orm";
 import { requireSessionAccess } from "@/lib/authz";
 
@@ -23,6 +25,22 @@ export async function POST(
     if (!session) {
       return NextResponse.json({ error: "Session not found" }, { status: 404 });
     }
+
+    const body = await req.json();
+
+    // The same round sent again: a client that lost the reply to its first
+    // attempt queues the round and retries. Answer as if this were the first.
+    const clientId = isClientRoundId(body?.id) ? body.id : null;
+    if (clientId) {
+      const existing = await db.query.rounds.findFirst({ where: eq(rounds.id, clientId) });
+      if (existing && existing.sessionId === params.id) {
+        return NextResponse.json({ roundId: existing.id, roundNumber: existing.roundNumber });
+      }
+      if (existing) {
+        return NextResponse.json({ error: "Round id already in use" }, { status: 409 });
+      }
+    }
+
     if (session.status !== "active") {
       return NextResponse.json({ error: "Session is not active" }, { status: 400 });
     }
@@ -32,26 +50,16 @@ export async function POST(
       return NextResponse.json({ error: "Unknown game" }, { status: 500 });
     }
 
-    const body = await req.json();
-    // entries: Array<{ playerId: string; score: number; metadata?: object }>
-    const { entries } = body as {
-      entries: Array<{ playerId: string; score: number; metadata?: Record<string, unknown> }>;
-    };
-
-    if (!Array.isArray(entries) || entries.length === 0) {
+    const entries = readRoundEntries(game, body);
+    if (!entries) {
       return NextResponse.json({ error: "entries is required" }, { status: 400 });
     }
 
-    // Validate all player IDs belong to this session
+    // Scores are worked out here from what was entered, never taken from the client
     const activePlayers = session.players.filter((p) => p.active);
-    const validIds = new Set(activePlayers.map((p) => p.id));
-    for (const e of entries) {
-      if (!validIds.has(e.playerId)) {
-        return NextResponse.json(
-          { error: `Player ${e.playerId} not in this session` },
-          { status: 400 }
-        );
-      }
+    const scored = scoreRound(game, activePlayers, entries, parseSettings(session.settings));
+    if (!scored.ok) {
+      return NextResponse.json({ error: scored.error }, { status: 400 });
     }
 
     // Determine next round number
@@ -61,23 +69,24 @@ export async function POST(
       .where(eq(rounds.sessionId, params.id));
     const nextRound = (maxRow?.value ?? 0) + 1;
 
-    const roundId = generateId();
-    await db.insert(rounds).values({
-      id: roundId,
-      sessionId: params.id,
-      roundNumber: nextRound,
-      createdAt: new Date(),
-    });
-
-    const scoreRows = entries.map((e) => ({
-      id: generateId(),
-      roundId,
-      playerId: e.playerId,
-      score: e.score,
-      metadata: JSON.stringify(e.metadata ?? {}),
-    }));
-
-    await db.insert(roundScores).values(scoreRows);
+    const roundId = clientId ?? generateId();
+    await db.batch([
+      db.insert(rounds).values({
+        id: roundId,
+        sessionId: params.id,
+        roundNumber: nextRound,
+        createdAt: new Date(),
+      }),
+      db.insert(roundScores).values(
+        scored.scores.map((s) => ({
+          id: generateId(),
+          roundId,
+          playerId: s.playerId,
+          score: s.score,
+          metadata: JSON.stringify(s.metadata),
+        }))
+      ),
+    ]);
 
     return NextResponse.json({ roundId, roundNumber: nextRound }, { status: 201 });
   } catch (err) {

@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
-import { rounds, roundScores, sessionPlayers } from "@/lib/db/schema";
+import { rounds, roundScores, sessions } from "@/lib/db/schema";
 import { generateId } from "@/lib/utils";
+import { getGame } from "@/lib/games";
+import { parseSettings, scoreRound } from "@/lib/games/scoring";
+import { readRoundEntries } from "@/lib/rounds";
 import { eq } from "drizzle-orm";
 import { requireRoundInSession } from "@/lib/authz";
 
@@ -15,42 +18,43 @@ export async function PUT(
   if (actor instanceof NextResponse) return actor;
 
   try {
-    const body = await req.json();
-    const { entries } = body as {
-      entries: Array<{ playerId: string; score: number; metadata?: Record<string, unknown> }>;
-    };
+    const session = await db.query.sessions.findFirst({
+      where: eq(sessions.id, params.id),
+      with: { players: { orderBy: (p, { asc }) => [asc(p.position)] } },
+    });
+    if (!session) {
+      return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    }
+    const game = getGame(session.gameId);
+    if (!game) {
+      return NextResponse.json({ error: "Unknown game" }, { status: 500 });
+    }
 
-    if (!Array.isArray(entries) || entries.length === 0) {
+    const entries = readRoundEntries(game, await req.json());
+    if (!entries) {
       return NextResponse.json({ error: "entries is required" }, { status: 400 });
     }
 
-    // Every score must belong to a player in this session
-    const players = await db
-      .select({ id: sessionPlayers.id })
-      .from(sessionPlayers)
-      .where(eq(sessionPlayers.sessionId, params.id));
-    const validIds = new Set(players.map((p) => p.id));
-    for (const e of entries) {
-      if (!validIds.has(e.playerId)) {
-        return NextResponse.json(
-          { error: `Player ${e.playerId} not in this session` },
-          { status: 400 }
-        );
-      }
+    // A player removed since the round was played can still be part of it
+    const listed = new Set(entries.map((e) => e.playerId));
+    const players = session.players.filter((p) => p.active || listed.has(p.id));
+    const scored = scoreRound(game, players, entries, parseSettings(session.settings));
+    if (!scored.ok) {
+      return NextResponse.json({ error: scored.error }, { status: 400 });
     }
 
-    // Delete existing scores for this round then re-insert
-    await db.delete(roundScores).where(eq(roundScores.roundId, params.roundId));
-
-    const scoreRows = entries.map((e) => ({
-      id: generateId(),
-      roundId: params.roundId,
-      playerId: e.playerId,
-      score: e.score,
-      metadata: JSON.stringify(e.metadata ?? {}),
-    }));
-
-    await db.insert(roundScores).values(scoreRows);
+    await db.batch([
+      db.delete(roundScores).where(eq(roundScores.roundId, params.roundId)),
+      db.insert(roundScores).values(
+        scored.scores.map((s) => ({
+          id: generateId(),
+          roundId: params.roundId,
+          playerId: s.playerId,
+          score: s.score,
+          metadata: JSON.stringify(s.metadata),
+        }))
+      ),
+    ]);
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error(err);

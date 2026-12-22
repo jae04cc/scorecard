@@ -5,6 +5,8 @@ import { ArrowLeft, Check, Pencil, Car } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { GameIcon, gameIconStyle } from "@/components/ui/GameIcon";
 import { cn, formatDateTime } from "@/lib/utils";
+import { RACING_PAYOUTS, scoreDownforce } from "@/lib/games/downforce";
+import { parseSettings } from "@/lib/games/scoring";
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
@@ -25,12 +27,6 @@ const CAR_NAME: Record<Car, string> = {
   orange: "Orange", red: "Red", yellow: "Yellow",
 };
 
-const RACING_PAYOUTS = [12, 9, 6, 4, 2, 0];
-const BETTING_PAYOUTS = [
-  [9, 6, 3, 0, 0, 0],
-  [6, 4, 2, 0, 0, 0],
-  [3, 2, 1, 0, 0, 0],
-];
 const PLACE_LABELS = ["1st", "2nd", "3rd", "4th", "5th", "6th"];
 
 // ── Sub-components ─────────────────────────────────────────────────────────
@@ -134,7 +130,7 @@ interface Props { sessionId: string; session: SessionData; onRefresh: () => Prom
 export function DownforceScorecard({ sessionId, session, onRefresh }: Props) {
   const router = useRouter();
 
-  const parseSettings = (raw: string) => {
+  const readStored = (raw: string) => {
     const s = JSON.parse(raw ?? "{}");
     return {
       ownedCars: JSON.parse(s.df_ownedCars ?? "[]") as Car[],
@@ -146,7 +142,7 @@ export function DownforceScorecard({ sessionId, session, onRefresh }: Props) {
     };
   };
 
-  const stored = parseSettings(session.settings);
+  const stored = readStored(session.settings);
   const auctionDone = stored.ownedCars.length > 0 && stored.ownedCars.every((c) => (stored.costs[c] ?? 0) >= 1);
   const bet1Done = !!stored.bet1;
   const bet2Done = !!stored.bet2;
@@ -169,7 +165,7 @@ export function DownforceScorecard({ sessionId, session, onRefresh }: Props) {
   const [localPlaces, setLocalPlaces] = useState<Record<string, number>>({ ...stored.places });
 
   useEffect(() => {
-    const s = parseSettings(session.settings);
+    const s = readStored(session.settings);
     setLocalOwnedCars(s.ownedCars);
     setLocalCosts({ ...s.costs });
     setLocalBet1(s.bet1);
@@ -250,18 +246,8 @@ export function DownforceScorecard({ sessionId, session, onRefresh }: Props) {
   };
 
   // Score from confirmed data
-  const racingTotal = stored.ownedCars.reduce((sum, car) => {
-    const p = stored.places[car];
-    return sum + (p >= 1 && p <= 6 ? RACING_PAYOUTS[p - 1] : 0);
-  }, 0);
-  const betPayouts = ([stored.bet1, stored.bet2, stored.bet3] as (Car | null)[]).map((bet, i) => {
-    if (!bet) return 0;
-    const p = stored.places[bet];
-    return p >= 1 && p <= 6 ? BETTING_PAYOUTS[i][p - 1] : 0;
-  });
-  const bettingTotal = betPayouts.reduce((s, p) => s + p, 0);
-  const auctionTotal = Object.values(stored.costs).reduce((s, c) => s + c, 0);
-  const netWinnings = racingTotal + bettingTotal - auctionTotal;
+  const { racing: racingTotal, bets: betPayouts, betting: bettingTotal, auction: auctionTotal, net: netWinnings } =
+    scoreDownforce(parseSettings(session.settings));
 
   // ── Bet phase ─────────────────────────────────────────────────────────────
 

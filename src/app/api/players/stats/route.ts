@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { appSettings, sessions } from "@/lib/db/schema";
 import { and, eq } from "drizzle-orm";
-import { applyManualWinner, computeStandings, getGame } from "@/lib/games";
+import { getGame } from "@/lib/games";
+import { computeResult, parseSettings } from "@/lib/games/scoring";
 import { gameLabel } from "@/lib/gameLabel";
 import { requireUser } from "@/lib/authz";
 import { parseMinGamesToRank } from "@/lib/leaderboard";
@@ -73,26 +74,10 @@ export async function GET() {
       const game = getGame(session.gameId);
       if (!game) continue;
 
-      const settings = JSON.parse(session.settings ?? "{}");
+      const settings = parseSettings(session.settings);
       const activePlayers = session.players.filter((p) => p.active);
-      const allScores = session.rounds.flatMap((r) =>
-        r.scores.map((s) => ({ ...s, roundNumber: r.roundNumber, metadata: s.metadata ?? undefined }))
-      );
-
-      let standings = computeStandings(game, activePlayers, allScores, settings);
-
-      // Respect manual winner override
-      const manualWinnerId = settings.manualWinnerId as string | undefined;
-      if (manualWinnerId) {
-        standings = applyManualWinner(standings, manualWinnerId);
-      }
-
-      // Single-player sessions record the result explicitly ("Did you win?").
-      // That answer beats anything computeStandings inferred from the score.
-      if (activePlayers.length === 1 && typeof settings.wonGame === "boolean") {
-        const won = settings.wonGame as boolean;
-        standings = standings.map((s) => ({ ...s, isWinning: won }));
-      }
+      const hasScores = session.rounds.some((r) => r.scores.length > 0);
+      const { standings } = computeResult(game, session);
 
       const seenNames = new Set<string>();
       for (const player of activePlayers) {
@@ -133,7 +118,7 @@ export async function GET() {
         }
         const gameStat = stat.byGame.get(label.groupKey)!;
         if (isWin) gameStat.wins++; else gameStat.losses++;
-        if (allScores.length > 0) {
+        if (hasScores) {
           gameStat.totalScore += standing.total;
           gameStat.scoredGames++;
         }
